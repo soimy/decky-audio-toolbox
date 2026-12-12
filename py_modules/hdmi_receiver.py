@@ -1,43 +1,26 @@
-"""Optional, read-only Onkyo eISCP audio information. No discovery or control."""
+"""Onkyo eISCP status and a separately confirmed, guarded ARC recovery."""
 
 import ipaddress
-import json
 import os
 import re
 import socket
 import struct
-import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-SYSTEM_CONFIG = Path("/etc/av-chain-control.json")
+from hdmi_audio import AudioError, discover
+from hdmi_store import read_config, save_config
 
 
-def read_config(path):
-    if path is None or not path.is_file():
-        return {}
-    result = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(result, dict):
-        raise ValueError("Invalid receiver configuration")
-    return result
-
-
-def resume_lock():
-    try:
-        folder = read_config(SYSTEM_CONFIG).get("state_dir")
-        if folder and Path(folder).is_absolute():
-            return Path(folder) / "restore.lock"
-    except (OSError, TypeError, ValueError):
-        pass
-    return None
+def settings_dir():
+    return Path(
+        os.environ.get("DECKY_PLUGIN_SETTINGS_DIR") or f"/run/user/{os.getuid()}/decky-hdmi-audio"
+    )
 
 
 def receiver_config():
-    folder = os.environ.get("DECKY_PLUGIN_SETTINGS_DIR")
-    path = Path(folder) / "receiver.json" if folder else None
-    if path and path.is_file():
-        return read_config(path)
-    return read_config(SYSTEM_CONFIG)
+    return read_config(settings_dir() / "receiver.json")
 
 
 def lan_ip(value):
@@ -50,28 +33,6 @@ def lan_ip(value):
     raise ValueError("Expected a local receiver")
 
 
-def address_for(config):
-    # Prefer an explicitly configured LAN address. The system integration
-    # may also provide a hostname and a last-known address.
-    if config.get("receiver_ip"):
-        return lan_ip(config["receiver_ip"])
-    hostname = config.get("receiver_host")
-    if hostname and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", hostname):
-        try:
-            result = subprocess.run(
-                ["getent", "ahostsv4", hostname],
-                timeout=1,
-                capture_output=True,
-                encoding="ascii",
-                check=True,
-                env={"PATH": "/usr/bin:/bin"},
-            )
-            return lan_ip(result.stdout.split()[0])
-        except (OSError, IndexError, ValueError, subprocess.SubprocessError):
-            pass
-    return lan_ip(config.get("receiver_fallback_ip", ""))
-
-
 class Reader:
     def __init__(self, sock):
         self.sock = sock
@@ -80,8 +41,20 @@ class Reader:
     def query(self, code):
         if code not in ("IFA", "NRI"):
             raise ValueError("Unsupported query")
+        return self._exchange(code, "QSTN")
+
+    def check(self, code):
+        if code not in ("PWR", "AMT", "SLI", "SLA", "ARC"):
+            raise ValueError("Unsupported query")
+        return self._exchange(code, "QSTN")
+
+    def arc(self, enabled):
+        expected = "01" if enabled else "00"
+        self._exchange("ARC", expected)
+
+    def _exchange(self, code, value):
         prefix = ("!1" + code).encode()
-        payload = prefix + b"QSTN\r"
+        payload = prefix + value.encode() + b"\r"
         self.sock.sendall(struct.pack(">4sIIB3x", b"ISCP", 16, len(payload), 1) + payload)
         limit = time.monotonic() + 1.6
         while time.monotonic() < limit:
@@ -93,7 +66,9 @@ class Reader:
                     data = self.buffer[size : size + length]
                     del self.buffer[: size + length]
                     if data.startswith(prefix):
-                        return data[len(prefix) :].rstrip(b"\x1a\x19\x00\r\n").decode("utf-8")
+                        reply = data[len(prefix) :].rstrip(b"\x1a\x19\x00\r\n").decode("utf-8")
+                        if value == "QSTN" or value == reply:
+                            return reply
                     continue
             packet = self.sock.recv(8192)
             if not packet:
@@ -152,7 +127,7 @@ def receiver_status(expected=""):
         config = receiver_config()
         if not config or config.get("enabled") is False:
             return {"state": "off"}
-        address = address_for(config)
+        address = lan_ip(config.get("receiver_ip", ""))
         with socket.create_connection((address, 60128), timeout=1.2) as sock:
             sock.settimeout(1.6)
             reader = Reader(sock)
@@ -162,3 +137,142 @@ def receiver_status(expected=""):
             return read_audio(reader, expected)
     except (OSError, ValueError, TypeError, AttributeError):
         return {"state": "offline"}
+
+
+def pairing():
+    try:
+        cfg = receiver_config()
+        if not cfg or cfg.get("enabled") is False:
+            return {}
+        return {
+            "ip": lan_ip(cfg.get("receiver_ip", "")),
+            "model": cfg.get("receiver_model", ""),
+            "recoverable": can_recover(cfg),
+            "pending": bool(read_config(settings_dir() / "arc.json").get("pending")),
+        }
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def can_recover(cfg):
+    return cfg.get("receiver_model") == "TX-RZ50" and bool(
+        re.fullmatch("[0-9A-F]{12}", cfg.get("receiver_mac") or "")
+    )
+
+
+@contextmanager
+def connection(cfg):
+    with socket.create_connection((lan_ip(cfg["receiver_ip"]), 60128), timeout=1.5) as sock:
+        sock.settimeout(1.6)
+        reader = Reader(sock)
+        xml = reader.query("NRI")
+        if not matches(cfg, xml):
+            raise AudioError("mismatch")
+        yield reader, xml
+
+
+def pair(ip):
+    if not isinstance(ip, str):
+        raise AudioError("unsupported")
+    if read_config(settings_dir() / "arc.json").get("pending"):
+        raise AudioError("pending_arc")
+    cfg = {}
+    if ip.strip():
+        try:
+            cfg["receiver_ip"] = lan_ip(ip.strip())
+            with connection(cfg) as (_, xml):
+                model = re.search(r"<model>([^<]{1,64})</model>", xml)
+                mac = re.search(r"<macaddress>([a-fA-F0-9:-]+)</macaddress>", xml)
+                if not model or not mac:
+                    raise AudioError("mismatch")
+                cfg["receiver_model"] = model[1].strip()
+                cfg["receiver_mac"] = re.sub("[:-]", "", mac[1].upper())
+                if not re.fullmatch("[0-9A-F]{12}", cfg["receiver_mac"]):
+                    raise AudioError("mismatch")
+        except (ValueError, OSError) as exc:
+            raise AudioError("pair_failed") from exc
+    save_config(settings_dir() / "receiver.json", cfg)
+
+
+def active_pcm(output):
+    props = output.sink.get("properties", {})
+    card, device = str(props.get("alsa.card", "")), str(props.get("alsa.device", ""))
+    if not (card.isdecimal() and device.isdecimal()):
+        return False
+    try:
+        return (
+            re.search(
+                r"state:\s*RUNNING",
+                Path(f"/proc/asound/card{card}/pcm{device}p/sub0/status").read_text(),
+            )
+            is not None
+        )
+    except OSError:
+        return False
+
+
+def healthy(reader):
+    audio = parse_info(reader.query("IFA"))
+    return audio.get("source", "").casefold() in ("arc", "earc") and audio["state"] == "ok"
+
+
+def allow_reset(reader, output):
+    # These status codes were validated for the TX-RZ50 TV/eARC input.
+    return active_pcm(output) and all(
+        reader.check(k) == v
+        for k, v in [("PWR", "01"), ("AMT", "00"), ("SLI", "12"), ("SLA", "07"), ("ARC", "01")]
+    )
+
+
+def reenable(reader, cfg, guard, history):
+    try:
+        reader.arc(True)
+    except (OSError, ValueError):
+        with connection(cfg) as (again, _):
+            again.arc(True)
+    history.pop("pending", None)
+    save_config(guard, history)
+
+
+def recover(pulse, token):
+    """Only called from the explicit Recover AV confirmation."""
+    cfg = receiver_config()
+    if not can_recover(cfg):
+        return "unsupported"
+    guard = settings_dir() / "arc.json"
+    history = read_config(guard)
+    with connection(cfg) as (reader, _):
+        if history.get("pending"):
+            if history["pending"] != cfg["receiver_mac"]:
+                raise AudioError("mismatch")
+            reenable(reader, cfg, guard, history)
+            return "reenabled"
+        output = discover(pulse)
+        if not output.selected or output.token != token:
+            return "changed"
+        pulse.prime(output.sink)
+        for attempt in range(4):
+            if healthy(reader):
+                return "healthy"
+            current = discover(pulse)
+            if current.token != token or not allow_reset(reader, current):
+                return "skipped"
+            if attempt < 3:
+                time.sleep(1)
+        now = time.time()
+        recent = [t for t in history.get("times", []) if now - t < 600]
+        if len(recent) >= 2 or (recent and now - max(recent) < 120):
+            return "limited"
+        history = {"times": recent + [now], "pending": cfg["receiver_mac"]}
+        save_config(guard, history)
+        try:
+            reader.arc(False)
+            time.sleep(2)
+        finally:
+            reenable(reader, cfg, guard, history)
+    with connection(cfg) as (reader, _):
+        for _ in range(12):
+            if healthy(reader):
+                return "repaired"
+            time.sleep(1)
+    return "failed"

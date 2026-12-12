@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 
 from hdmi_audio import AudioError, Pulse, Switcher, discover, exclusive
-from hdmi_receiver import receiver_status, resume_lock
+from hdmi_eq import Equalizer
+from hdmi_preferences import AppModes, identify
+from hdmi_receiver import pair, pairing, receiver_status, recover, settings_dir
 
 logger = logging.getLogger("HDMI Audio")
 
@@ -14,22 +16,42 @@ logger = logging.getLogger("HDMI Audio")
 class Plugin:
     def __init__(self):
         self._pulse = Pulse()
-        self._lock = Path(f"/run/user/{os.getuid()}/decky-hdmi-audio.lock")
+        self._runtime = Path(f"/run/user/{os.getuid()}")
+        self._lock = self._runtime / "decky-hdmi-audio.lock"
+        self._apps = AppModes(settings_dir())
+        self._eq = Equalizer(settings_dir())
+        self._serial = asyncio.Lock()
+        self._candidate = None
+        self._repair = None
+        self._result = "idle"
 
     def _status(self):
+        state = {
+            "app": self._apps.view(),
+            "eq": self._eq.status(),
+            "pairing": pairing(),
+            "recovery": self._result,
+        }
         try:
-            return {"output": discover(self._pulse).status()}
+            state["output"] = discover(self._pulse).status()
         except AudioError as error:
-            return {"error": str(error)}
+            state["error"] = str(error)
         except Exception:
             logger.exception("Could not read HDMI status")
-            return {"error": "pulse"}
+            state["error"] = "pulse"
+        return state
 
-    def _change(self, token, mode):
+    def _change(self, token, mode, key):
         try:
-            with exclusive(self._lock, resume_lock()):
+            if self._apps.key != key:
+                raise AudioError("changed")
+            with exclusive(self._lock):
+                before = discover(self._pulse)
+                if token != before.token:
+                    raise AudioError("changed")
                 output = Switcher(self._pulse).change(token, mode)
-                return {"output": output.status()}
+                self._apps.selected(before, output, mode)
+            return self._status()
         except AudioError as error:
             return {**self._status(), "error": str(error)}
         except Exception:
@@ -37,13 +59,109 @@ class Plugin:
             return {**self._status(), "error": "verify"}
 
     async def get_status(self):
-        return await asyncio.to_thread(self._status)
+        async with self._serial:
+            return await asyncio.to_thread(self._status)
 
-    async def set_mode(self, token: str, mode: str):
+    async def set_mode(self, token: str, mode: str, key: str = ""):
         if not isinstance(token, str) or mode not in ("2.0", "5.1", "7.1", "restore"):
             return {"error": "unsupported"}
-        return await asyncio.to_thread(self._change, token, mode)
+        async with self._serial:
+            if self._result == "running":
+                return {**await asyncio.to_thread(self._status), "error": "busy"}
+            return await asyncio.to_thread(self._change, token, mode, key)
 
     async def get_receiver(self, expected: str = ""):
         mode = expected if expected in ("2.0", "5.1", "7.1") else ""
         return await asyncio.to_thread(receiver_status, mode)
+
+    def _sync(self, appid, name):
+        key, label = identify(appid, name, self._runtime)
+        if key == self._apps.key:
+            self._candidate = None
+            return False
+        # Require two observations before leaving a running application.
+        # Opening the overlay can momentarily blank Steam's current app.
+        if self._apps.key and self._candidate != key:
+            self._candidate = key
+            return False
+        if self._apps.needs_audio(key):
+            with exclusive(self._lock):
+                self._apps.enter(self._pulse, key, label)
+        else:
+            self._apps.enter(self._pulse, key, label)
+        self._candidate = None
+        return True
+
+    async def sync_app(self, appid: str, name: str):
+        async with self._serial:
+            try:
+                refreshed = await asyncio.to_thread(self._eq.refresh)
+                if self._result == "running":
+                    return refreshed
+                return await asyncio.to_thread(self._sync, appid, name) or refreshed
+            except AudioError:
+                # A competing recovery has the file lock. Retry on a later sample.
+                return False
+
+    async def edit_preference(self, key: str, action: str):
+        async with self._serial:
+            try:
+                await asyncio.to_thread(self._apps.edit, key, action)
+            except AudioError as error:
+                return {**await asyncio.to_thread(self._status), "error": str(error)}
+            return await asyncio.to_thread(self._status)
+
+    async def search_eq(self, key: str, query: str, page: int, force: bool = False):
+        try:
+            return await asyncio.to_thread(self._eq.search, key, query, page, force is True)
+        except (AudioError, ValueError, OSError) as exc:
+            return {
+                "items": [],
+                "total": 0,
+                "error": str(exc) if isinstance(exc, AudioError) else "network",
+            }
+
+    async def set_eq(self, device: str, serial: str, profile: str, action: str):
+        async with self._serial:
+            try:
+                await asyncio.to_thread(self._eq.set, device, serial, profile, action)
+            except (AudioError, OSError, ValueError) as exc:
+                code = str(exc) if isinstance(exc, AudioError) else "eq_failed"
+                return {**await asyncio.to_thread(self._status), "eqError": code}
+            return await asyncio.to_thread(self._status)
+
+    async def pair_receiver(self, ip: str):
+        async with self._serial:
+            try:
+                if self._result == "running":
+                    raise AudioError("busy")
+                await asyncio.to_thread(pair, ip)
+                self._result = "idle"
+            except (AudioError, ValueError, OSError) as exc:
+                code = str(exc) if isinstance(exc, AudioError) else "pair_failed"
+                return {**await asyncio.to_thread(self._status), "pairError": code}
+            return await asyncio.to_thread(self._status)
+
+    def _recover(self, token):
+        with exclusive(self._lock):
+            return recover(self._pulse, token)
+
+    async def _run_repair(self, token):
+        try:
+            self._result = await asyncio.to_thread(self._recover, token)
+        except AudioError as error:
+            self._result = str(error)
+        except Exception:
+            self._result = "failed"
+            logger.warning("AV recovery failed")
+
+    async def start_recovery(self, token: str):
+        async with self._serial:
+            if self._result != "running" and isinstance(token, str):
+                self._result = "running"
+                self._repair = asyncio.create_task(self._run_repair(token))
+            return await asyncio.to_thread(self._status)
+
+    async def _unload(self):
+        if self._repair is not None:
+            await asyncio.shield(self._repair)

@@ -1,6 +1,18 @@
 import { callable, definePlugin, useQuickAccessVisible } from "@decky/api";
-import { ButtonItem, ConfirmModal, PanelSection, PanelSectionRow, showModal } from "@decky/ui";
+import {
+  ButtonItem,
+  ConfirmModal,
+  PanelSection,
+  PanelSectionRow,
+  TextField,
+  ToggleField,
+  showModal,
+} from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
+
+import { t } from "./i18n";
+import { Equalizer, type EQ, type EqOperation } from "./equalizer";
+import { watchApps, observeApps } from "./apps";
 
 type Mode = "2.0" | "5.1" | "7.1";
 type Action = Mode | "restore";
@@ -14,7 +26,19 @@ type Output = {
   muted: boolean;
   format: string;
 };
-type Status = { output?: Output; error?: string };
+type Preference = "enable" | "pause" | "forget";
+type Operation = Action | Preference | "eq" | "pair" | "repair";
+type App = { key: string; name: string; enabled: boolean; saved?: Mode; warning?: string };
+type Status = {
+  output?: Output;
+  error?: string;
+  app?: App;
+  eq?: EQ;
+  eqError?: string;
+  pairing?: { ip?: string; model?: string; recoverable?: boolean; pending?: boolean };
+  pairError?: string;
+  recovery?: string;
+};
 type Receiver = {
   state: "ok" | "no_signal" | "offline" | "mismatch" | "off";
   source?: string;
@@ -26,19 +50,21 @@ type Receiver = {
 };
 
 const read = callable<[], Status>("get_status");
-const change = callable<[string, Action], Status>("set_mode");
+const change = callable<[string, Action, string], Status>("set_mode");
+const edit = callable<[string, Preference], Status>("edit_preference");
+const eq = callable<EqOperation, Status>("set_eq");
+const pair = callable<[string], Status>("pair_receiver");
+const repair = callable<[string], Status>("start_recovery");
 const readReceiver = callable<[string], Receiver>("get_receiver");
 const modes: Mode[] = ["2.0", "5.1", "7.1"];
 
-function language() {
-  const steam = (window as Window & { LocalizationManager?: { m_strLanguage?: string } })
-    .LocalizationManager?.m_strLanguage;
-  return /^(zh|[st]chinese)/i.test(steam || navigator.language);
-}
-
-const zh = language();
-const t = (cn: string, en: string) => (zh ? cn : en);
 const errors: Record<string, string> = {
+  preferences: t("无法读写偏好文件。", "Could not read or save preferences."),
+  pair_failed: t(
+    "请检查局域网地址与功放网络控制设置。",
+    "Check the LAN address and receiver network control.",
+  ),
+  pending_arc: t("请先恢复中断的 ARC 操作。", "Complete pending ARC recovery first."),
   no_hdmi: t("未找到已启用的 HDMI PCM 输出。", "No active HDMI PCM output found."),
   ambiguous: t(
     "检测到多个 HDMI 输出，请先在系统中选择。",
@@ -57,6 +83,15 @@ const errors: Record<string, string> = {
   offline: t("功放未连接或配置无效", "Receiver offline or invalid configuration"),
   mismatch: t("功放身份不匹配", "Receiver identity mismatch"),
   no_signal: t("未检测到数字音频", "No digital signal reported"),
+};
+const repairMessages: Record<string, string> = {
+  running: t("正在检查电视与功放，请稍候…", "Checking TV and receiver…"),
+  healthy: t("功放已有有效信号，未重置 ARC。", "Signal already valid. No ARC reset needed."),
+  repaired: t("功放已恢复音频输入。", "Receiver audio restored."),
+  skipped: t("恢复条件未满足，已跳过。", "Recovery checks did not pass. No reset performed."),
+  limited: t("近期已重置 ARC，请稍后重试。", "ARC reset rate limit reached."),
+  reenabled: t("已重新启用 ARC。", "ARC re-enabled."),
+  failed: t("恢复未成功，请检查电视与功放。", "Recovery failed. Check the TV and receiver."),
 };
 const accent = "#68e6d1";
 
@@ -130,15 +165,21 @@ function ReceiverInfo({ receiver, mode }: { receiver: Receiver; mode?: Mode }) {
 function Panel() {
   const [status, setStatus] = useState<Status>({});
   const [receiver, setReceiver] = useState<Receiver>();
-  const [pending, setPending] = useState<Action | "read">();
+  const [pending, setPending] = useState<Operation | "read">();
   const [checking, setChecking] = useState(false);
   const sequence = useRef(0);
   const working = useRef(false);
   const visible = useQuickAccessVisible?.() ?? true;
   const out = status.output;
+  const [editing, setEditing] = useState(false);
+  const [address, setAddress] = useState("");
 
-  async function update(action?: Action) {
-    if (working.current || (action && !out)) return;
+  const app = status.app;
+  const repairing = status.recovery === "running";
+  const blocked = !!pending || repairing;
+
+  async function update(action?: Operation, args?: EqOperation) {
+    if (working.current) return;
     working.current = true;
     const request = ++sequence.current;
     setPending(action || "read");
@@ -146,7 +187,16 @@ function Panel() {
     setChecking(false);
     let result: Status;
     try {
-      result = action && out ? await change(out.token, action) : await read();
+      const key = app?.key ?? "";
+      if (action === "eq" && args) result = await eq(...args);
+      else if (action === "pair") {
+        result = await pair(address.trim());
+        if (!result.pairError) setEditing(false);
+      } else if (action === "enable" || action === "pause" || action === "forget")
+        result = await edit(key, action);
+      else if (action === "repair") result = await repair(out?.token || "");
+      else if (action && out) result = await change(out.token, action as Action, key);
+      else result = await read();
     } catch {
       result = { error: "verify" };
     } finally {
@@ -155,11 +205,13 @@ function Panel() {
     if (request !== sequence.current) return;
     setStatus(result);
     setPending(undefined);
-    if (!result.output) return;
+    if (!result.pairing?.ip || result.recovery === "running") return;
     setChecking(true);
-    const info = await readReceiver(action && !result.error ? result.output.mode : "").catch(
-      () => ({ state: "offline" }) as Receiver,
-    );
+    const info = await readReceiver(
+      action && !result.error && result.output && (action === "restore" || modes.includes(action as Mode))
+        ? result.output.mode
+        : "",
+    ).catch(() => ({ state: "offline" }) as Receiver);
     if (request === sequence.current) {
       setReceiver(info);
       setChecking(false);
@@ -167,8 +219,36 @@ function Panel() {
   }
 
   useEffect(() => {
-    if (visible) void update();
+    if (!visible) return;
+    void update();
+    return observeApps(() => void update());
   }, [visible]);
+
+  useEffect(() => {
+    if (!visible || !repairing) return;
+    const id = window.setInterval(() => void update(), 2000);
+    return () => window.clearInterval(id);
+  }, [visible, repairing]);
+
+  function confirmRepair() {
+    showModal(
+      <ConfirmModal
+        strTitle={t("恢复电视与功放音频", "Recover TV and receiver audio")}
+        strDescription={
+          status.pairing?.pending
+            ? t(
+                "上次恢复中断。仅重新启用同一台功放的 ARC。",
+                "Finish interrupted recovery by re-enabling ARC on the same receiver.",
+              )
+            : t(
+                "请确认电视选中了这台电脑并使用音响系统。如果功放持续无信号，将短暂关闭并恢复 ARC。",
+                "Confirm that the TV uses this PC and the receiver. If audio remains missing, ARC will be briefly disabled and restored.",
+              )
+        }
+        onOK={() => void update("repair")}
+      />,
+    );
+  }
 
   const recovery = out?.selected ? t("重新连接 HDMI", "Reopen HDMI") : t("设为默认输出", "Use HDMI output");
   function confirmRestore() {
@@ -216,7 +296,7 @@ function Panel() {
           )}
           {pending ? (
             <div role="status">
-              {pending === "read" ? t("读取中…", "Reading…") : t("正在切换…", "Switching…")}
+              {pending === "read" ? t("读取中…", "Reading…") : t("正在更新…", "Updating…")}
             </div>
           ) : (
             status.error && (
@@ -234,9 +314,10 @@ function Panel() {
               <PanelSectionRow key={mode}>
                 <ButtonItem
                   layout="below"
-                  disabled={!!pending || !allowed}
+                  disabled={blocked || !allowed}
                   onClick={() => {
-                    if (allowed && !active) void update(mode);
+                    if (allowed && (!active || (app?.enabled && app.key && app.saved !== mode)))
+                      void update(mode);
                   }}
                 >
                   <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -253,6 +334,46 @@ function Panel() {
             );
           })}
       </PanelSection>
+      {app && (
+        <PanelSection title={t("应用偏好", "App preferences")}>
+          <PanelSectionRow>
+            <Info label={t("当前应用", "App")} value={app.name || t("无", "None")} />
+            {app.key && <Info label={t("已记住", "Saved")} value={app.saved || t("未设置", "Not set")} />}
+            {app.warning && (
+              <div role="alert" style={{ color: "#ffd299", fontSize: 13 }}>
+                {errors[app.warning] || errors.verify}
+              </div>
+            )}
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ToggleField
+              label={t("按应用记忆声道", "Remember per app")}
+              checked={app.enabled}
+              description={t(
+                "选中声道即保存，下次进入自动应用。",
+                "Select a layout to save it for the next launch.",
+              )}
+              disabled={blocked}
+              onChange={(v) => void update(v ? "enable" : "pause")}
+            />
+          </PanelSectionRow>
+          {app.saved && (
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={blocked} onClick={() => void update("forget")}>
+                {t("忘记当前应用偏好", "Forget this app")}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+      )}
+      {visible && status.eq && (
+        <Equalizer
+          state={status.eq}
+          busy={blocked}
+          error={status.eqError}
+          apply={(arg) => void update("eq", arg)}
+        />
+      )}
       {receiver && <ReceiverInfo receiver={receiver} mode={out?.selected ? out.mode : undefined} />}
       <PanelSection>
         <PanelSectionRow>
@@ -262,10 +383,74 @@ function Panel() {
         </PanelSectionRow>
         {out && (!out.selected || out.modes.length > 1) && (
           <PanelSectionRow>
-            <ButtonItem layout="below" disabled={!!pending} onClick={confirmRestore}>
+            <ButtonItem layout="below" disabled={blocked} onClick={confirmRestore}>
               {recovery}
             </ButtonItem>
           </PanelSectionRow>
+        )}
+        {status.pairing?.recoverable && status.recovery && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={blocked || (!status.pairing.pending && !out?.selected)}
+              onClick={confirmRepair}
+              description={
+                repairMessages[status.recovery] ||
+                errors[status.recovery] ||
+                t("检查 eARC，必要时重置 ARC。", "Check eARC and reset ARC if needed.")
+              }
+            >
+              {status.pairing.pending
+                ? t("重新启用 ARC", "Re-enable ARC")
+                : t("恢复电视与功放音频", "Recover AV audio")}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+      <PanelSection title={t("功放连接", "Receiver setup")}>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={blocked}
+            description={
+              status.pairing?.model || t("可选，支持安桥 eISCP。", "Optional Onkyo eISCP support.")
+            }
+            onClick={() => {
+              setAddress(status.pairing?.ip || "");
+              setEditing(!editing);
+            }}
+          >
+            {editing
+              ? t("取消", "Cancel")
+              : status.pairing?.ip
+                ? t("编辑连接", "Edit connection")
+                : t("连接功放", "Connect receiver")}
+          </ButtonItem>
+        </PanelSectionRow>
+        {editing && (
+          <>
+            <PanelSectionRow>
+              <TextField
+                label={t("局域网 IPv4 地址", "LAN IPv4 address")}
+                value={address}
+                onChange={(e) => setAddress(e.target.value.slice(0, 15))}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={blocked || (!address.trim() && !status.pairing?.ip)}
+                onClick={() => void update("pair")}
+              >
+                {address.trim() ? t("验证并保存", "Verify & save") : t("清除连接", "Remove connection")}
+              </ButtonItem>
+            </PanelSectionRow>
+            {status.pairError && (
+              <PanelSectionRow>
+                <div role="alert">{errors[status.pairError] || errors.pair_failed}</div>
+              </PanelSectionRow>
+            )}
+          </>
         )}
       </PanelSection>
     </>
@@ -277,4 +462,5 @@ export default definePlugin(() => ({
   titleView: <>{t("HDMI 音频", "HDMI Audio")}</>,
   icon: <Icon />,
   content: <Panel />,
+  onDismount: watchApps(),
 }));

@@ -21,22 +21,23 @@ class AudioError(Exception):
     """Short, translatable failure code for the panel."""
 
 
-class Pulse:
-    def _env(self):
-        # Decky's Python process inherits the loader's environment, not the
-        # desktop shell's. Keep its library paths away from the system pactl.
-        return {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(Path.home()),
-            "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
-            "LC_ALL": "C",
-        }
+def audio_env():
+    # Decky's Python process inherits the loader's environment, not the
+    # desktop shell's. Keep its library paths away from the system pactl.
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+        "LC_ALL": "C",
+    }
 
+
+class Pulse:
     def run(self, *args):
         try:
             result = subprocess.run(
                 ["pactl", *args],
-                env=self._env(),
+                env=audio_env(),
                 capture_output=True,
                 encoding="utf-8",
                 timeout=2,
@@ -70,7 +71,7 @@ class Pulse:
                     "--channel-map=" + sink["channel_map"],
                 ],
                 input=bytes(12000 * 2 * count),
-                env=self._env(),
+                env=audio_env(),
                 capture_output=True,
                 timeout=2,
                 check=True,

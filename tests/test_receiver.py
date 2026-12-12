@@ -68,3 +68,71 @@ class TestReceiver(unittest.TestCase):
         info = avr.read_audio(reader, "7.1")
         self.assertEqual(info["channels"], "2.0 ch")
         self.assertEqual(sleep.call_count, 5)
+
+
+class TestRecovery(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from test_audio import Server
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.pulse = Server()
+        self.token = avr.discover(self.pulse).token
+        self.reader = Mock()
+        self.reader.check.side_effect = {
+            "PWR": "01",
+            "AMT": "00",
+            "SLI": "12",
+            "SLA": "07",
+            "ARC": "01",
+        }.__getitem__
+        self.reader.query.return_value = "N/A"
+        cfg = {"receiver_model": "TX-RZ50", "receiver_mac": "A" * 12}
+        for name, value in (
+            ("receiver_config", cfg),
+            ("settings_dir", Path(self.temp.name)),
+            ("active_pcm", True),
+        ):
+            patcher = patch.object(avr, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        conn = patch.object(avr, "connection")
+        conn.start().return_value.__enter__.return_value = (self.reader, "")
+        self.addCleanup(conn.stop)
+        delay = patch("hdmi_receiver.time.sleep")
+        delay.start()
+        self.addCleanup(delay.stop)
+
+    def test_valid_and_wrong_input_skip_reset(self):
+        self.reader.query.return_value = "eARC,PCM,48 kHz,2.0 ch,Surr,5.1.2 ch,"
+        self.assertEqual(avr.recover(self.pulse, self.token), "healthy")
+        self.reader.query.return_value = "N/A"
+        self.reader.check.side_effect = None
+        self.reader.check.return_value = "00"
+        self.assertEqual(avr.recover(self.pulse, self.token), "skipped")
+        self.reader.arc.assert_not_called()
+
+    def test_repair_and_rate_limit(self):
+        self.reader.query.side_effect = ["N/A"] * 4 + ["eARC,PCM,48 kHz,2.0 ch,Surr,5.1.2 ch,"]
+        self.assertEqual(avr.recover(self.pulse, self.token), "repaired")
+        self.assertEqual([c.args for c in self.reader.arc.call_args_list], [(False,), (True,)])
+        self.reader.query.side_effect = None
+        self.assertEqual(avr.recover(self.pulse, self.token), "limited")
+        self.assertEqual(self.reader.arc.call_count, 2)
+
+    def test_interrupted_reset_only_reenables(self):
+        self.reader.arc.side_effect = [None, OSError(), OSError()]
+        with self.assertRaises(OSError):
+            avr.recover(self.pulse, self.token)
+        self.reader.arc.side_effect = None
+        self.assertEqual(avr.recover(self.pulse, self.token), "reenabled")
+        self.assertEqual(
+            [c.args for c in self.reader.arc.call_args_list], [(False,), (True,), (True,), (True,)]
+        )
+
+    def test_off_timeout_still_reenables(self):
+        self.reader.arc.side_effect = [TimeoutError(), None]
+        with self.assertRaises(TimeoutError):
+            avr.recover(self.pulse, self.token)
+        self.assertEqual([c.args for c in self.reader.arc.call_args_list], [(False,), (True,)])

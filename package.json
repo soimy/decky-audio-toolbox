@@ -1,6 +1,6 @@
 {
   "name": "decky-hdmi-audio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Manual HDMI PCM profile switching for the Decky quick access menu",

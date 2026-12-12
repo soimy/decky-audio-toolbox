@@ -1,60 +1,55 @@
 # HDMI Audio for Decky
 
-[简体中文](README.zh-CN.md) · [Download the plugin](https://github.com/soimy/decky-hdmi-audio/releases/latest)
+[简体中文](README.zh-CN.md) · [Download plugin ZIP](https://github.com/soimy/decky-hdmi-audio/releases/latest)
 
-Switch an active HDMI output between **stereo, 5.1 and 7.1 PCM** in the Steam quick access menu. A stereo app can otherwise arrive at the receiver as eight-channel PCM with only the front pair carrying audio. Sending 2.0 lets the receiver handle stereo upmixing. You choose the mode manually.
+Switch HDMI PCM layouts from Steam's quick access menu, remember them per app, find an AutoEq profile for each headset and check what your receiver is actually getting.
 
-## Install
+## Install or upgrade
 
-1. On a Linux system with Decky Loader, PipeWire's PulseAudio server and JSON-capable `pactl`, download the **decky-hdmi-audio-…zip** release asset. The GitHub source archive is not an installable plugin.
-2. In Decky settings enable Developer Mode, open Developer, then use **Install Plugin from ZIP File** and select the downloaded file.
-3. Open **Quick Access → Decky → HDMI Audio**. Select an available profile. Audio can briefly drop while HDMI resynchronizes. Some games enumerate speakers only at launch.
+1. Download the **decky-hdmi-audio-…zip** asset from Releases. The GitHub source archive lacks the compiled frontend.
+2. Enable Developer Mode in Decky settings. In Developer, choose **Install Plugin from ZIP File**.
+3. Open **Quick Access → Decky → HDMI Audio**. Configure the plugin right there. If 0.1 used an external AV helper configuration, connect the receiver once in the panel after upgrading.
 
-The change applies to the system output and can persist across restarts. Select the original mode again before uninstalling if you want to revert it. The plugin has no application rules, boot-time profile changes or root flag.
+## Per-app audio
 
-| Use case | Suggested profile |
+Enable a standard HDMI PCM profile in system settings. Launch an app, check its name in the panel and press a mode. Pressing an already active mode also saves it. For example, choose **2.0** for VacuumTube so the AVR can upmix stereo, **5.1** for six-channel material and **7.1** for games with eight-channel output.
+
+- Memory is enabled by default. Only successful manual choices are saved. Steam apps use their AppID. Common Youtube and VacuumTube shortcuts share a key while the VacuumTube Flatpak is running.
+- The plugin observes the Steam main app about every 1.25 seconds even with the panel closed. Two observations confirm departure. Playback pauses and track changes do not switch profiles.
+- The next launch applies the saved mode on a compatible default HDMI output. Leaving restores the previous layout or switches directly to the next saved mode. A different default, hotplug or external layout change cancels restoration. Forget the current app or pause memory to keep the current output.
+- Switching applies system-wide, briefly interrupting sound. Some games only detect speaker layouts at launch. Profiles on the active port must use standard HDMI PCM names, optionally with `-extraN`. With multiple ambiguous HDMI candidates, select one in system settings first.
+- Switching follows existing streams by serial, preserves mute and matching channel volumes and initializes additional channels to the quietest old level. Failure triggers one rollback attempt. A suspended output can be primed with 250 ms of digital silence.
+
+## Online AutoEQ
+
+Select a physical stereo output and open **Match & search online**. Keep the search blank for device suggestions or type a model. Check the measurement source and rig, lower volume, then confirm. The first-generation Logitech PRO X Wireless uses a USB ID match. For a generic DAC or analog jack, identify the headphones yourself.
+
+**This replaces filter slot 0** of the selected PipeWire output. Existing filters there are not backed up. Avoid controlling that slot with another tool. External EQ state cannot be inferred before the first selection. HDMI, S/PDIF, virtual sinks and microphones are excluded.
+
+The picker checks the [upstream AutoEq index](https://github.com/jaakkopasanen/AutoEq/blob/master/results/INDEX.md) on open and manual refresh. Search uses an in-memory index for up to five minutes. Queries, device names and app preferences stay local. Only the selected ParametricEQ file is downloaded after confirmation. The last successfully activated profile per device remains available offline, including when disabled. Select it again to fetch a newer revision. Replacing or forgetting a preset removes any unreferenced curve. Saved settings are reapplied to a matching device after reconnection or reload, typically within five seconds.
+
+## Receiver and recovery
+
+In **Receiver setup**, enter the receiver's private LAN IPv4 address and choose **Verify & save**. Save a blank address to remove it. The PC format, receiver input, listening mode and speaker layout are separate readings. They cannot establish which speakers are audible.
+
+**Reopen HDMI** briefly uses an alternate local profile then switches back. **Recover AV audio** is available only on a paired TX-RZ50. Confirm the TV is using the PC input and external sound system. The plugin relies on your confirmation for the TV side and needs no TV credentials. It checks receiver identity, power, mute, TV/ARC input, ARC status, PC routing and active PCM. Only a persistent missing return signal permits a brief ARC off/on cycle.
+
+Recovery is manual, limited to once per two minutes and twice per ten minutes. After an interrupted reset, choose **Re-enable ARC** for the same receiver. Avoid running other recovery tools concurrently. The plugin never changes receiver power, volume, input or listening mode.
+
+## Runtime dependencies
+
+| Feature | Requirements |
 | --- | --- |
-| Stereo video, music or receiver-side upmixing | Stereo 2.0 |
-| Discrete six-channel PCM | Surround 5.1 |
-| Games with eight-channel PCM | Surround 7.1 |
+| Panel and preferences | Linux Gaming Mode, Decky Loader 3.x and Steam main-app information. Uses Decky's Python runtime without a root flag |
+| HDMI | PipeWire, WirePlumber, JSON-capable `pactl` and standard HDMI PCM profiles. Optional `pacat` for idle handshakes |
+| Headphone EQ | `pw-dump`, `pw-cli`, a physical stereo ALSA or Bluetooth sink supporting `audioconvert.filter-graph.N` and PipeWire's built-in `param_eq` |
+| Online search / loading | HTTPS access to `raw.githubusercontent.com`. No API token required |
+| Receiver | Optional Onkyo eISCP network control on LAN TCP 60128. ARC reset is limited to the TX-RZ50 |
 
-The PC panel shows the active sink format, not the source track. A receiver's output layout alone cannot prove that every speaker is playing. Dolby Surround and other listening modes remain under receiver control.
-
-## Routing and recovery
-
-- Select a connected HDMI port with a standard `output:hdmi-stereo`, `hdmi-surround` or `hdmi-surround71` profile in system settings first. Numbered `-extraN` ports are supported. Only layouts advertised on that port are offered. Pro Audio, encoded passthrough, custom UCM names and simultaneous profiles are outside the supported set.
-- With a different default, **Use HDMI output** requires confirmation. If there are multiple HDMI candidates and none is the default, choose the intended one in system settings first.
-- A change waits for the replacement sink, restores the default, matches mute and volumes by channel name and follows existing PipeWire streams by serial. Added channels start at the quietest previous level. A failed switch attempts one rollback. The plugin rejects stale button presses and overlapping changes.
-- An idle, suspended sink can leave the receiver showing the previous layout. When available, `pacat` sends 250 ms of digital silence to the selected sink after a change. Without it, start playback and refresh.
-- **Reopen HDMI** briefly visits another available mode and returns to the current one after confirmation. This reopens the local audio path. It cannot repair a TV or AVR fault. During a switch, avoid unplugging HDMI or changing audio settings in another panel.
-
-## Optional Onkyo status
-
-For compatible receivers, create `receiver.json` inside Decky's settings directory for this plugin (normally `~/homebrew/settings/decky-hdmi-audio/`). Replace the placeholder with the receiver's private LAN IPv4 address.
-
-```json
-{ "receiver_ip": "<LAN IPv4 address>" }
-```
-
-With no plugin-specific file, an existing local `/etc/av-chain-control.json` is recognized for installations that already use an AV resume helper. Supported fields include `receiver_host`, `receiver_fallback_ip`, optional `receiver_model` and `receiver_mac` for identity matching. An existing `state_dir/restore.lock` coordinates changes with that helper. The plugin does not install or edit this file. Put `{"enabled":false}` in the plugin-specific file to disable queries.
-
-The panel queries eISCP on TCP 60128 when opened or refreshed and after changes. It requests audio information (IFA) and, if configured, receiver identity (NRI). No discovery, power, volume, input, ARC or listening-mode commands are sent. An unreachable receiver does not block local switching. Check the displayed input after resynchronization. If another source is selected on the receiver, the report belongs to that source.
+No EasyEffects, external scripts, system configuration files or extra Python packages are required. Settings, receiver identity and selected curves reside in the plugin's Decky settings directory. Before uninstalling, disable EQ and restore the desired system layout.
 
 ## Development
 
-Use Node.js 22+, npm and Python 3.10+. No third-party Python packages are required.
-
-```sh
-npm ci
-npm run package
-```
-
-The package task type-checks, builds, runs Python and simulated Decky panel tests, then writes the plugin ZIP and SHA-256 file to `release/`. Tests use fake audio and receiver responses and do not change host audio. For a read-only local check of a PipeWire setup, run:
-
-```sh
-PYTHONPATH=py_modules python3 -c 'from hdmi_audio import Pulse, discover; print(discover(Pulse()).status())'
-```
-
-The first release was tested on Bazzite with a real HDMI/eARC chain from the desktop session, at idle and with a silent playback stream. The panel tests use a simulated Decky host. Installation and controller navigation in a live Gamescope session still need validation.
+Use Node.js 22+, npm and Python 3.10+. Run `npm ci` followed by `npm run package`. This type-checks, builds, tests and creates a ZIP and SHA-256 file in `release/`. Automated tests use fake devices and network responses. The backend has been exercised on real HDMI/eARC and USB audio hardware in Bazzite desktop mode. The Decky panel and Steam app changes were simulated. Live Gaming Mode controller navigation is still unverified.
 
 [Third-party notices](THIRD_PARTY.md)

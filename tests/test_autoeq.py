@@ -1,0 +1,188 @@
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
+from hdmi_audio import AudioError
+from hdmi_catalog import Catalog, parse_index, validate
+from hdmi_eq import Equalizer, outputs
+
+INDEX = """# Index
+- [Example One](./Lab/over-ear/Example%20One) by Lab
+- [Logitech G PRO X LIGHTSPEED](./Rtings/HMS%20II.3%20over-ear/Logitech%20G%20PRO%20X%20LIGHTSPEED) by Rtings
+- [Example Two](./Lab/in-ear/Example%20Two) by Lab
+"""
+CURVE = "Preamp: -4.5 dB\nFilter 1: ON PK Fc 2100 Hz Gain 3.5 dB Q 0.8\n"
+SECOND = CURVE.replace("2100", "4450")
+
+
+def node(name="alsa_output.usb-Example.analog-stereo", idx=7, api="alsa", channels=2):
+    return {
+        "id": idx,
+        "type": "PipeWire:Interface:Node",
+        "info": {
+            "props": {
+                "node.name": name,
+                "object.serial": idx + 2,
+                "media.class": "Audio/Sink",
+                "device.api": api,
+                "node.description": "Example One",
+                "audio.channels": channels,
+            },
+            "params": {"PropInfo": [{"name": "audioconvert.filter-graph.N"}]},
+        },
+    }
+
+
+class TestCatalog(unittest.TestCase):
+    def test_refresh_and_caching(self):
+        c = Catalog()
+        with patch(
+            "hdmi_catalog.fetch",
+            side_effect=[(INDEX, "a"), (None, "a"), (INDEX.replace("Two", "Three"), "b")],
+        ) as get:
+            self.assertEqual(
+                c.search("", 0, "PRO X", "USB046d:0aba")["items"][0]["source"], "Rtings"
+            )
+            self.assertEqual(c.search("example", 0, "", "")["total"], 2)
+            self.assertEqual(get.call_count, 1)
+            c.search("test", 0, "", "", True)
+            self.assertEqual(get.call_args.args[-1], "a")
+            self.assertEqual(c.search("three", 0, "", "", True)["total"], 1)
+
+    def test_bad_input(self):
+        with self.assertRaises(AudioError):
+            parse_index("- [Model](./../..//other) by Lab")
+        for bad in [
+            "",
+            CURVE + "exec",
+            CURVE.replace("3.5 dB", "88 dB"),
+            CURVE.replace("-4.5", "6.2"),
+        ]:
+            with self.assertRaisesRegex(AudioError, "invalid_curve"):
+                validate(bad)
+        with self.assertRaises(AudioError):
+            Catalog().download("https://example.com")
+
+    def test_supported_outputs_only(self):
+        desktop = [
+            node(),
+            node("bluez_output.AA.1", 2, "bluez5"),
+            node("alsa_output.card.hdmi-stereo", 4),
+            node("alsa_output.card.iec958-stereo", 6),
+            node("fake", 9),
+            node("alsa_output.card", 1, channels=6),
+        ]
+        self.assertEqual(len(outputs(desktop)), 2)
+        self.assertEqual(outputs([node(), node()]), {})
+
+    def test_apply_cache_restart_disable_replace_forget(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])) as devices,
+            patch("hdmi_eq.pw_command") as pw,
+            patch(
+                "hdmi_catalog.fetch", side_effect=[(INDEX, "v1"), (CURVE, ""), (SECOND, "")]
+            ) as fetch,
+        ):
+            base = Path(folder)
+            e = Equalizer(base)
+            device = next(iter(devices.return_value))
+            listing = e.search(device, "example", 0, True)
+            self.assertFalse(list(base.iterdir()))
+            p, q = [r["id"] for r in listing["items"]]
+            with self.assertRaises(AudioError):
+                e.set(device, "old", p, "load")
+            e.set(device, "9", p, "load")
+            self.assertIn("Example%20One%20ParametricEQ.txt", fetch.call_args.args[0])
+            self.assertEqual(len(list(e.curves.glob("*.txt"))), 1)
+            self.assertEqual(list(e.curves.glob("*.txt"))[0].read_text(), CURVE)
+            self.assertEqual(pw.call_args.args[:4], ("pw-cli", "set-param", "7", "Props"))
+            self.assertIn("param_eq", pw.call_args.args[-1])
+            e.set(device, "9", "", "off")
+            self.assertEqual(json.loads(pw.call_args.args[-1])["params"][1], "")
+            self.assertFalse(e.status()["devices"][0]["enabled"])
+            e.set(device, "9", "", "on")
+            e = Equalizer(base)
+            self.assertTrue(e.refresh())
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(e.status()["devices"][0]["preset"]["name"], "Example One")
+            e.catalog.entries = parse_index(INDEX)
+            e.set(device, "9", q, "load")
+            self.assertEqual([p.read_text() for p in e.curves.glob("*.txt")], [SECOND])
+            e.set(device, "9", "", "forget")
+            self.assertEqual(list(e.curves.glob("*.txt")), [])
+
+    def test_failure_does_not_cache_or_apply_to_changed_device(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])) as devices,
+            patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
+            patch("hdmi_eq.pw_command", side_effect=AudioError("eq_failed")),
+        ):
+            e = Equalizer(Path(folder))
+            e.catalog.entries = parse_index(INDEX)
+            with self.assertRaisesRegex(AudioError, "eq_failed"):
+                e.set(next(iter(devices.return_value)), "9", next(iter(e.catalog.entries)), "load")
+            self.assertEqual(list(e.curves.glob("*.txt")), [])
+            self.assertFalse(e.file.exists())
+
+    def test_replug_and_device_isolation(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])) as devices,
+            patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
+            patch("hdmi_eq.pw_command") as pw,
+        ):
+            e = Equalizer(Path(folder))
+            e.catalog.entries = parse_index(INDEX)
+            e.set(next(iter(devices.return_value)), "9", next(iter(e.catalog.entries)), "load")
+            devices.return_value = outputs(
+                [node(idx=12), node("bluez_output.example.1", 17, "bluez5")]
+            )
+            self.assertTrue(e.refresh())
+            self.assertEqual(pw.call_count, 2)
+            self.assertEqual(pw.call_args.args[2], "12")
+            (e.curves / (hashlib.sha256(CURVE.encode()).hexdigest() + ".txt")).write_text("invalid")
+            self.assertFalse(Equalizer(Path(folder)).refresh())
+            self.assertEqual(pw.call_count, 2)
+
+    def test_online_failure_keeps_previously_selected_profile(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])) as device_list,
+            patch("hdmi_eq.pw_command") as pw,
+            patch("hdmi_catalog.fetch", side_effect=[(CURVE, ""), AudioError("network")]),
+        ):
+            eq = Equalizer(Path(folder))
+            eq.catalog.entries = parse_index(INDEX)
+            first, second, *_ = eq.catalog.entries
+            device = next(iter(device_list.return_value))
+            eq.set(device, "9", first, "load")
+            with self.assertRaisesRegex(AudioError, "network"):
+                eq.set(device, "9", second, "load")
+            self.assertEqual(eq.status()["devices"][0]["preset"]["id"], first)
+            self.assertEqual(pw.call_count, 1)
+            self.assertEqual(len(list(eq.curves.iterdir())), 1)
+
+    def test_same_curve_shared_until_last_device_forgets(self):
+        two = outputs([node(), node("bluez_output.example.1", 17, "bluez5")])
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=two),
+            patch("hdmi_eq.pw_command"),
+            patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
+        ):
+            eq = Equalizer(Path(folder))
+            eq.catalog.entries = parse_index(INDEX)
+            first, second = two
+            for device in two.values():
+                eq.set(device["id"], device["serial"], next(iter(eq.catalog.entries)), "load")
+            eq.set(first, two[first]["serial"], "", "forget")
+            self.assertEqual(len(list(eq.curves.iterdir())), 1)
+            eq.set(second, two[second]["serial"], "", "forget")
+            self.assertFalse(list(eq.curves.iterdir()))

@@ -8,3 +8,8 @@ __pycache__/
 .env*
 receiver.json
 *.log
+
+preferences.json
+equalizers.json
+arc.json
+curves/

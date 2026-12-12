@@ -4,7 +4,7 @@
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["audio", "hdmi", "surround"],
-    "description": "Switch between stereo, 5.1 and 7.1 PCM and check optional Onkyo receiver status."
+    "tags": ["audio", "hdmi", "surround", "autoeq"],
+    "description": "Remember HDMI channels per app, match AutoEq headphone profiles online and recover Onkyo TV audio."
   }
 }
