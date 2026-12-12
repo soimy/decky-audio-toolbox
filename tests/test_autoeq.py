@@ -54,6 +54,18 @@ class TestCatalog(unittest.TestCase):
             self.assertEqual(get.call_args.args[-1], "a")
             self.assertEqual(c.search("three", 0, "", "", True)["total"], 1)
 
+    def test_model_word_boundary_beats_shorter_substring(self):
+        text = """- [Denon AH-D600](./Lab/over-ear/Denon%20AH-D600) by Lab
+- [Sennheiser HD 600](./Lab/over-ear/Sennheiser%20HD%20600) by Lab
+"""
+        with patch("hdmi_catalog.fetch", return_value=(text, "")):
+            c = Catalog()
+            for query in ("HD 600", "HD600", "hd-600"):
+                self.assertEqual(
+                    c.search(query, 0, "", "")["items"][0]["name"], "Sennheiser HD 600"
+                )
+            self.assertEqual(c.search("AH-D600", 0, "", "")["items"][0]["name"], "Denon AH-D600")
+
     def test_bad_input(self):
         with self.assertRaises(AudioError):
             parse_index("- [Model](./../..//other) by Lab")

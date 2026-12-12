@@ -84,6 +84,17 @@ def validate(raw):
     return first[1] + " dB"
 
 
+def model_suffix(name, phrase):
+    # "HD 600" and "HD600" should match Sennheiser HD 600 ahead of
+    # Denon AH-D600. Preserve the leading word boundary when folding spaces.
+    suffix = ""
+    for word in reversed(re.findall(r"[^\W_]+", name.casefold())):
+        suffix = word + suffix
+        if len(suffix) >= len(phrase):
+            return suffix == phrase
+    return False
+
+
 class Catalog:
     def __init__(self):
         self.entries = {}
@@ -121,18 +132,20 @@ class Catalog:
             text = name + normalize(row["source"] + row["rig"])
             if name == phrase:
                 tier = 0
-            elif phrase and name.startswith(phrase):
+            elif phrase and name.endswith(phrase) and model_suffix(row["name"], phrase):
                 tier = 1
-            elif phrase and phrase in name:
+            elif phrase and name.startswith(phrase):
                 tier = 2
-            elif automatic and len(name) >= 5 and name in phrase:
+            elif phrase and phrase in name:
                 tier = 3
-            elif tokens and all(w in text for w in tokens):
+            elif automatic and len(name) >= 5 and name in phrase:
                 tier = 4
+            elif tokens and all(w in text for w in tokens):
+                tier = 5
             elif automatic and any(
                 len(w) >= 4 and any(c.isdigit() for c in w) and w in name for w in tokens
             ):
-                tier = 5
+                tier = 6
             else:
                 continue
             ranked.append(
