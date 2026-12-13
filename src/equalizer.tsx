@@ -1,19 +1,10 @@
 import { callable } from "@decky/api";
-import {
-  ButtonItem,
-  ConfirmModal,
-  DropdownItem,
-  PanelSection,
-  PanelSectionRow,
-  showModal,
-  TextField,
-  ToggleField,
-} from "@decky/ui";
+import { ButtonItem, ConfirmModal, PanelSectionRow, showModal, TextField, ToggleField } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 
 type Preset = { id: string; name: string; source: string; rig: string; preamp?: string };
-type Device = {
+export type EqDevice = {
   id: string;
   label: string;
   serial: string;
@@ -22,7 +13,7 @@ type Device = {
   enabled?: boolean;
   preset?: Preset;
 };
-export type EQ = { devices: Device[]; error?: string };
+export type EQ = { devices: EqDevice[]; error?: string };
 export type EqOperation = [string, string, string, "load" | "on" | "off" | "forget"];
 type SearchResult = { total: number; count: number; items: Preset[]; error?: string };
 const search = callable<[string, string, number, boolean], SearchResult>("search_eq");
@@ -32,6 +23,10 @@ const messages: Record<string, string> = {
   eq_unsupported: t("设备不支持实时滤镜。", "Live filters unavailable on this device."),
   changed: t("设备已变化，请刷新。", "Device changed. Refresh and retry."),
   preferences: t("无法读取 EQ 设置。", "Could not read EQ preferences."),
+  certificate: t(
+    "无法验证 AutoEQ 服务器证书，请检查系统时间与受信任证书。",
+    "Cannot verify the AutoEQ server certificate. Check the system clock and trusted certificates.",
+  ),
   network: t(
     "无法连接 AutoEq。检查网络后重试，已保存的曲线仍可使用。",
     "AutoEq is unreachable. Saved profiles still work.",
@@ -40,7 +35,7 @@ const messages: Record<string, string> = {
 };
 const details = (p: Preset) => [p.source, p.rig, p.preamp].filter(Boolean).join(" · ");
 
-function Picker({ device, busy, load }: { device: Device; busy: boolean; load: (p: Preset) => void }) {
+function Picker({ device, busy, load }: { device: EqDevice; busy: boolean; load: (p: Preset) => void }) {
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
@@ -89,7 +84,7 @@ function Picker({ device, busy, load }: { device: Device; busy: boolean; load: (
           {loading
             ? t("正在匹配…", "Searching…")
             : results?.error
-              ? messages[results.error]
+              ? messages[results.error] || messages.network
               : results?.total
                 ? t(
                     `找到 ${results.total} 项 · 第 ${page + 1}/${Math.ceil(results.total / 5)} 页`,
@@ -137,21 +132,26 @@ function Picker({ device, busy, load }: { device: Device; busy: boolean; load: (
 }
 
 export function Equalizer({
-  state,
+  device,
   busy,
   error,
   apply,
 }: {
-  state: EQ;
+  device?: EqDevice;
   busy: boolean;
   error?: string;
   apply: (arg: EqOperation) => void;
 }) {
-  const [target, setTarget] = useState("");
+  const [setup, setSetup] = useState(false);
   const [open, setOpen] = useState(false);
-  const device =
-    state.devices.find((d) => d.id === target) || state.devices.find((d) => d.running) || state.devices[0];
-  const notice = error || state.error;
+  const active = !!device?.enabled || (!device?.preset && setup);
+  const preset = device?.preset;
+  useEffect(() => {
+    if (preset || device?.enabled === false) {
+      setSetup(false);
+      setOpen(false);
+    }
+  }, [preset?.id, device?.enabled]);
   function select(action: EqOperation[3], preset?: Preset) {
     if (!device) return;
     const run = () => apply([device.id, device.serial, preset?.id || "", action]);
@@ -182,94 +182,63 @@ export function Equalizer({
     } else run();
   }
   return (
-    <PanelSection title="AutoEQ">
-      {notice && (
-        <PanelSectionRow>
+    <>
+      <PanelSectionRow>
+        <ToggleField
+          label="AutoEQ"
+          checked={active}
+          disabled={busy || !device?.supported}
+          description={
+            !device?.supported
+              ? messages.eq_unsupported
+              : preset
+                ? preset.name
+                : active
+                  ? t("选定预设后生效", "Choose a preset to apply EQ")
+                  : undefined
+          }
+          onChange={(on) => {
+            setOpen(false);
+            if (preset) select(on ? "on" : "off");
+            else setSetup(on);
+          }}
+        />
+        {error && (
           <div role="alert" style={{ color: "#ffd299" }}>
-            {messages[notice] || messages.eq_failed}
+            {messages[error] || messages.eq_failed}
           </div>
-        </PanelSectionRow>
-      )}
-      {!device && !notice && (
-        <PanelSectionRow>
-          <div>{t("未找到立体声耳机或模拟输出。", "No stereo headset or analog output found.")}</div>
-        </PanelSectionRow>
-      )}
-      {device && (
+        )}
+      </PanelSectionRow>
+      {device?.supported && active && (
         <>
           <PanelSectionRow>
-            {state.devices.length > 1 ? (
-              <DropdownItem
-                label={t("设备", "Device")}
-                layout="below"
-                rgOptions={state.devices.map((d) => ({ data: d.id, label: d.label }))}
-                selectedOption={device.id}
-                disabled={busy}
-                onChange={(v) => {
-                  setTarget(v.data);
-                  setOpen(false);
-                }}
-              />
-            ) : (
-              <div style={{ fontWeight: 600 }}>{device.label}</div>
-            )}
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              description={preset && details(preset)}
+              onClick={() => setOpen(!open)}
+            >
+              {open ? t("收起预设", "Close presets") : t("在线匹配与搜索", "Match & search online")}
+            </ButtonItem>
           </PanelSectionRow>
-          {!device.supported ? (
+          {open && <Picker device={device} busy={busy} load={(p) => select("load", p)} />}
+          {preset ? (
             <PanelSectionRow>
-              <div>{messages.eq_unsupported}</div>
+              <ButtonItem layout="below" disabled={busy} onClick={() => select("forget")}>
+                {t("删除本机预设", "Forget preset")}
+              </ButtonItem>
             </PanelSectionRow>
           ) : (
-            <>
-              {device.preset && (
-                <PanelSectionRow>
-                  <ToggleField
-                    label={device.preset.name}
-                    disabled={busy}
-                    checked={!!device.enabled}
-                    description={details(device.preset)}
-                    onChange={(v) => select(v ? "on" : "off")}
-                  />
-                </PanelSectionRow>
-              )}
+            device.enabled !== false && (
               <PanelSectionRow>
-                <ButtonItem
-                  layout="below"
-                  disabled={busy}
-                  onClick={() => {
-                    setTarget(device.id);
-                    setOpen(!open);
-                  }}
-                >
-                  {open ? t("收起预设", "Close presets") : t("在线匹配与搜索", "Match & search online")}
+                <ButtonItem layout="below" disabled={busy} onClick={() => select("off")}>
+                  {t("关闭现有 EQ", "Disable existing EQ")}
                 </ButtonItem>
               </PanelSectionRow>
-              {open && (
-                <Picker key={device.id} device={device} busy={busy} load={(p) => select("load", p)} />
-              )}
-              {!device.preset && (
-                <PanelSectionRow>
-                  <ButtonItem
-                    layout="below"
-                    disabled={busy || device.enabled === false}
-                    onClick={() => select("off")}
-                  >
-                    {device.enabled === false
-                      ? t("EQ 已关闭", "EQ disabled")
-                      : t("关闭现有 EQ", "Disable existing EQ")}
-                  </ButtonItem>
-                </PanelSectionRow>
-              )}
-              {device.preset && (
-                <PanelSectionRow>
-                  <ButtonItem layout="below" disabled={busy} onClick={() => select("forget")}>
-                    {t("删除本机预设", "Forget preset")}
-                  </ButtonItem>
-                </PanelSectionRow>
-              )}
-            </>
+            )
           )}
         </>
       )}
-    </PanelSection>
+    </>
   );
 }
