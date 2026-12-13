@@ -1,8 +1,9 @@
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 import hdmi_receiver as avr
@@ -42,12 +43,10 @@ class TestReceiver(unittest.TestCase):
         self.assertEqual(result["state"], "no_signal")
         self.assertEqual(result["listening"], "Dolby Audio - Surr")
 
-    def test_lan_only_and_identity(self):
+    def test_lan_only(self):
         for addr in ("127.0.0.1", "203.0.113.1", "0.0.0.0", "bad"):
             with self.assertRaises(ValueError):
                 avr.lan_ip(addr)
-        self.assertTrue(avr.matches({"receiver_model": "Example"}, "<model>Example</model>"))
-        self.assertFalse(avr.matches({"receiver_model": "Example"}, "<model>Other</model>"))
 
     @patch("hdmi_receiver.time.sleep")
     def test_stale_format_then_no_signal_then_lock(self, sleep):
@@ -70,9 +69,103 @@ class TestReceiver(unittest.TestCase):
         self.assertEqual(sleep.call_count, 5)
 
 
+class TestPairing(unittest.TestCase):
+    ip = "192.168.1.10"
+    nri = frame(b"!1NRI<model>TX-RZ50</model><macaddress>aa:bb:cc:11:22:33</macaddress>\r")
+    ecn = frame(b"!1ECNTX-RZ50/60128/XX/AABBCC112233\x19\r\n").ljust(255, b"\x00")
+    ifa = frame(b"!1IFAeARC,PCM,48 kHz,2.0 ch,Surround,5.1.2 ch,\x1a\r\n")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+
+        def patched(target):
+            patcher = patch("hdmi_receiver." + target)
+            self.addCleanup(patcher.stop)
+            return patcher.start()
+
+        patched("settings_dir").return_value = Path(temp.name)
+        self.tcp = patched("socket.create_connection").return_value.__enter__.return_value
+        self.udp = patched("socket.socket").return_value.__enter__.return_value
+        self.udp.recv.return_value = self.ecn
+
+    def test_timeout_pairs_read_only_and_rechecks_identity_on_refresh(self):
+        self.tcp.recv.side_effect = [TimeoutError(), self.ifa, self.ifa]
+        avr.pair(self.ip)
+        self.assertEqual(avr.receiver_config()["receiver_mac"], "AABBCC112233")
+        self.assertTrue(avr.pairing()["readOnly"])
+        self.assertFalse(avr.pairing()["recoverable"])
+        self.assertEqual(avr.recover(None, ""), "unsupported")
+        info = avr.receiver_status()
+        self.assertTrue(info["readOnly"])
+        self.assertEqual(info["channels"], "2.0 ch")
+        self.assertEqual(self.udp.connect.call_args_list, [call((self.ip, 60128))] * 2)
+        self.assertEqual(self.udp.send.call_args_list, [call(frame(b"!xECNQSTN\r"))] * 2)
+        self.assertEqual(
+            self.tcp.sendall.call_args_list,
+            [call(frame(b"!1NRIQSTN\r")), call(frame(b"!1IFAQSTN\r")), call(frame(b"!1IFAQSTN\r"))],
+        )
+        for wrong in (self.ecn.replace(b"RZ50", b"RZ70"), self.ecn.replace(b"2233", b"2234")):
+            self.udp.recv.return_value = wrong
+            self.assertEqual(avr.receiver_status()["state"], "mismatch")
+
+        # A new explicit verification can upgrade a read-only binding.
+        self.tcp.recv.side_effect = [self.nri]
+        avr.pair(self.ip)
+        self.assertFalse(avr.pairing()["readOnly"])
+        self.assertTrue(avr.pairing()["recoverable"])
+
+    def test_nri_mismatch_or_invalid_reply_never_falls_back(self):
+        self.tcp.recv.side_effect = [
+            self.nri,
+            self.nri.replace(b"RZ50", b"RZ70"),
+            self.nri.replace(b"22:33", b"22:34"),
+            frame(b"!1NRI<model>TX-RZ50</model>\r"),
+            self.nri[:30],
+            TimeoutError(),
+        ]
+        avr.pair(self.ip)
+        for _ in range(3):
+            self.assertEqual(avr.receiver_status()["state"], "mismatch")
+        self.assertEqual(avr.receiver_status()["state"], "offline")
+        self.udp.send.assert_not_called()
+
+    def test_existing_binding_can_read_on_timeout_but_recovery_still_requires_nri(self):
+        self.tcp.recv.side_effect = [self.nri, TimeoutError(), self.ifa, TimeoutError()]
+        avr.pair(self.ip)
+        self.assertTrue(avr.receiver_status()["readOnly"])
+        with self.assertRaises(TimeoutError):
+            avr.recover(None, "")
+        self.udp.send.assert_called_once()
+        self.tcp.sendall.assert_called_with(frame(b"!1NRIQSTN\r"))
+
+    def test_bad_discovery_or_missing_tcp_status_preserves_previous_pairing(self):
+        self.tcp.recv.side_effect = [self.nri]
+        avr.pair(self.ip)
+        saved = avr.receiver_config()
+        for packet in (
+            self.ecn[:10],
+            self.ecn[:30],
+            self.ecn.replace(b"60128", b"60129"),
+            self.ecn.replace(b"112233", b"11223X"),
+            self.ecn.replace(b"!1ECN", b"!1IFA"),
+            self.ecn + b"extra",
+        ):
+            with self.subTest(packet=packet[:52]):
+                self.udp.recv.return_value = packet
+                self.tcp.recv.side_effect = [TimeoutError()]
+                with self.assertRaises(avr.AudioError):
+                    avr.pair("192.168.1.11")
+                self.assertEqual(avr.receiver_config(), saved)
+        self.udp.recv.return_value = self.ecn
+        self.tcp.recv.side_effect = [TimeoutError(), TimeoutError()]
+        with self.assertRaisesRegex(avr.AudioError, "pair_timeout"):
+            avr.pair("192.168.1.11")
+        self.assertEqual(avr.receiver_config(), saved)
+
+
 class TestRecovery(unittest.TestCase):
     def setUp(self):
-        import tempfile
         from test_audio import Server
 
         self.temp = tempfile.TemporaryDirectory()

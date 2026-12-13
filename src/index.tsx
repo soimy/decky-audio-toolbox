@@ -35,12 +35,13 @@ type Status = {
   app?: App;
   eq?: EQ;
   eqError?: string;
-  pairing?: { ip?: string; model?: string; recoverable?: boolean; pending?: boolean };
+  pairing?: { ip?: string; model?: string; readOnly?: boolean; recoverable?: boolean; pending?: boolean };
   pairError?: string;
   recovery?: string;
 };
 type Receiver = {
   state: "ok" | "no_signal" | "offline" | "mismatch" | "off";
+  readOnly?: boolean;
   source?: string;
   codec?: string;
   rate?: string;
@@ -63,6 +64,10 @@ const errors: Record<string, string> = {
   pair_failed: t(
     "请检查局域网地址与功放网络控制设置。",
     "Check the LAN address and receiver network control.",
+  ),
+  pair_timeout: t(
+    "功放查询超时。请确认网络控制已开启，再试一次。",
+    "Receiver query timed out. Check network control and retry.",
   ),
   pending_arc: t("请先恢复中断的 ARC 操作。", "Complete pending ARC recovery first."),
   no_hdmi: t("未找到已启用的 HDMI PCM 输出。", "No active HDMI PCM output found."),
@@ -175,6 +180,7 @@ function Panel() {
   const [address, setAddress] = useState("");
 
   const app = status.app;
+  const readOnly = status.pairing?.readOnly || receiver?.readOnly;
   const repairing = status.recovery === "running";
   const blocked = !!pending || repairing;
 
@@ -388,11 +394,11 @@ function Panel() {
             </ButtonItem>
           </PanelSectionRow>
         )}
-        {status.pairing?.recoverable && status.recovery && (
+        {status.pairing?.recoverable && status.recovery && (!readOnly || status.pairing.pending) && (
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={blocked || (!status.pairing.pending && !out?.selected)}
+              disabled={blocked || checking || (!status.pairing.pending && !out?.selected)}
               onClick={confirmRepair}
               description={
                 repairMessages[status.recovery] ||
@@ -413,7 +419,9 @@ function Panel() {
             layout="below"
             disabled={blocked}
             description={
-              status.pairing?.model || t("可选，支持安桥 eISCP。", "Optional Onkyo eISCP support.")
+              status.pairing?.model
+                ? status.pairing.model + (readOnly ? t(" · 只读", " · Read-only") : "")
+                : t("可选，支持安桥 eISCP。", "Optional Onkyo eISCP support.")
             }
             onClick={() => {
               setAddress(status.pairing?.ip || "");
@@ -427,6 +435,16 @@ function Panel() {
                 : t("连接功放", "Connect receiver")}
           </ButtonItem>
         </PanelSectionRow>
+        {readOnly && status.pairing?.model === "TX-RZ50" && !status.pairing.pending && (
+          <PanelSectionRow>
+            <div style={{ fontSize: 13, color: "#bdd0db" }}>
+              {t(
+                "功放未响应 NRI 身份查询，仍可查看音频状态。使用 ARC 恢复功能前，请在「编辑连接」中重新验证。",
+                "The receiver did not answer NRI. Audio status is available. Verify again in Edit connection to enable ARC recovery.",
+              )}
+            </div>
+          </PanelSectionRow>
+        )}
         {editing && (
           <>
             <PanelSectionRow>
@@ -442,7 +460,11 @@ function Panel() {
                 disabled={blocked || (!address.trim() && !status.pairing?.ip)}
                 onClick={() => void update("pair")}
               >
-                {address.trim() ? t("验证并保存", "Verify & save") : t("清除连接", "Remove connection")}
+                {pending === "pair" && address.trim()
+                  ? t("正在验证功放…", "Verifying receiver…")
+                  : address.trim()
+                    ? t("验证并保存", "Verify & save")
+                    : t("清除连接", "Remove connection")}
               </ButtonItem>
             </PanelSectionRow>
             {status.pairError && (

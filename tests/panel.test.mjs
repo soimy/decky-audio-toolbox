@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React, { act } from "react";
 import * as jsx from "react/jsx-runtime";
-import { createRoot } from "react-dom/client";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM("<main></main>");
@@ -26,8 +25,8 @@ Object.assign(globalThis, {
     ToggleField: ({ label, checked, disabled, onChange }) =>
       React.createElement("button", { disabled, onClick: () => onChange(!checked) }, label),
 
-    ButtonItem: ({ onClick, disabled, children }) =>
-      React.createElement("button", { disabled, onClick }, children),
+    ButtonItem: ({ onClick, disabled, children, description }) =>
+      React.createElement("button", { disabled, onClick, title: description }, children),
     ConfirmModal: "dialog",
     showModal: (element) => {
       prompt = element.props;
@@ -48,6 +47,8 @@ window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIIn
     };
   },
 };
+// Initialize the DOM before React's text input event detection.
+const { createRoot } = await import("react-dom/client");
 const plugin = (await import("../dist/index.js")).default;
 const base = {
   token: "test",
@@ -174,6 +175,42 @@ test("AutoEq search only downloads the selected profile after confirmation", asy
   assert.deepEqual(actions[0], ["target", "9", "abc", "load"]);
   await act(async () => find("Example One").click());
   assert.deepEqual(actions[1], ["target", "9", "", "off"]);
+});
+
+test("pairing can retry a timeout, show read-only audio and verify again for ARC", async (t) => {
+  const ip = "192.168.1.10";
+  const attempts = [];
+  const status = { output: base, recovery: "idle" };
+  await mount(t, async (route, ...args) => {
+    if (route === "pair_receiver") {
+      attempts.push(args);
+      if (attempts.length === 1) return { ...status, pairError: "pair_timeout" };
+      const readOnly = attempts.length === 2;
+      status.pairing = { ip, model: "TX-RZ50", readOnly, recoverable: !readOnly };
+    }
+    if (route === "get_receiver") {
+      return { state: "ok", codec: "PCM", channels: "7.1 ch", readOnly: status.pairing.readOnly };
+    }
+    return { ...status };
+  });
+  await act(async () => find("连接功放").click());
+  const input = document.querySelector("input");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, ip);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => find("验证并保存").click());
+  assert.match(main.textContent, /功放查询超时/);
+  await act(async () => find("验证并保存").click());
+  assert.match(main.textContent, /PCM/);
+  assert.match(find("编辑连接").title, /TX-RZ50 · 只读/);
+  assert.match(main.textContent, /未响应 NRI/);
+  assert.equal(find("恢复电视"), undefined);
+  await act(async () => find("编辑连接").click());
+  await act(async () => find("验证并保存").click());
+  assert.deepEqual(attempts, [[ip], [ip], [ip]]);
+  assert.equal(find("编辑连接").title, "TX-RZ50");
+  assert.ok(find("恢复电视"));
 });
 
 test("receiver recovery requires a separate confirmation", async (t) => {

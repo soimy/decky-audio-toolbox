@@ -32,6 +32,8 @@ The picker checks the [upstream AutoEq index](https://github.com/jaakkopasanen/A
 
 In **Receiver setup**, enter the receiver's private LAN IPv4 address and choose **Verify & save**. Save a blank address to remove it. The PC format, receiver input, listening mode and speaker layout are separate readings. They cannot establish which speakers are audible.
 
+If the NRI identity query times out, the plugin sends an ECN query only to the address you entered. It checks the model and MAC address and confirms that audio status works over TCP. The panel labels this connection **Read-only** and rechecks the identity on each refresh. Once a TX-RZ50 responds to NRI again, choose **Edit connection → Verify & save** to enable ARC recovery.
+
 **Reopen HDMI** briefly uses an alternate local profile then switches back. **Recover AV audio** is available only on a paired TX-RZ50. Confirm the TV is using the PC input and external sound system. The plugin relies on your confirmation for the TV side and needs no TV credentials. It checks receiver identity, power, mute, TV/ARC input, ARC status, PC routing and active PCM. Only a persistent missing return signal permits a brief ARC off/on cycle.
 
 Recovery is manual, limited to once per two minutes and twice per ten minutes. After an interrupted reset, choose **Re-enable ARC** for the same receiver. Avoid running other recovery tools concurrently. The plugin never changes receiver power, volume, input or listening mode.
@@ -44,7 +46,7 @@ Recovery is manual, limited to once per two minutes and twice per ten minutes. A
 | HDMI | PipeWire, WirePlumber, JSON-capable `pactl` and standard HDMI PCM profiles. Optional `pacat` for idle handshakes |
 | Headphone EQ | `pw-dump`, `pw-cli`, a physical stereo ALSA or Bluetooth sink supporting `audioconvert.filter-graph.N` and PipeWire's built-in `param_eq` |
 | Online search / loading | HTTPS access to `raw.githubusercontent.com`. No API token required |
-| Receiver | Optional Onkyo eISCP network control on LAN TCP 60128. ARC reset is limited to the TX-RZ50 |
+| Receiver | Optional Onkyo eISCP network control on LAN TCP 60128. The fallback identity check also requires UDP 60128. ARC reset requires a TX-RZ50 verified via NRI |
 
 No EasyEffects, external scripts, system configuration files or extra Python packages are required. Settings, receiver identity and selected curves reside in the plugin's Decky settings directory. Before uninstalling, disable EQ and restore the desired system layout.
 

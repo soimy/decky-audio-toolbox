@@ -12,6 +12,9 @@ from pathlib import Path
 from hdmi_audio import AudioError, discover
 from hdmi_store import read_config, save_config
 
+PORT = 60128
+END = b"\x1a\x19\x00\r\n"
+
 
 def settings_dir():
     return Path(
@@ -31,6 +34,19 @@ def lan_ip(value):
     ):
         return str(address)
     raise ValueError("Expected a local receiver")
+
+
+def frame(payload):
+    return struct.pack(">4sIIB3x", b"ISCP", 16, len(payload), 1) + payload
+
+
+def frame_size(data):
+    if len(data) < 16:
+        raise ValueError("Incomplete header")
+    magic, size, length, version = struct.unpack_from(">4sIIB", data)
+    if magic != b"ISCP" or size != 16 or version != 1 or not 1 <= length <= 65536:
+        raise ValueError("Invalid frame")
+    return size + length
 
 
 class Reader:
@@ -55,18 +71,16 @@ class Reader:
     def _exchange(self, code, value):
         prefix = ("!1" + code).encode()
         payload = prefix + value.encode() + b"\r"
-        self.sock.sendall(struct.pack(">4sIIB3x", b"ISCP", 16, len(payload), 1) + payload)
+        self.sock.sendall(frame(payload))
         limit = time.monotonic() + 1.6
         while time.monotonic() < limit:
             if len(self.buffer) >= 16:
-                magic, size, length, version = struct.unpack_from(">4sIIB", self.buffer)
-                if magic != b"ISCP" or size != 16 or version != 1 or not 1 <= length <= 65536:
-                    raise ValueError("Invalid frame")
-                if len(self.buffer) >= size + length:
-                    data = self.buffer[size : size + length]
-                    del self.buffer[: size + length]
+                size = frame_size(self.buffer)
+                if len(self.buffer) >= size:
+                    data = self.buffer[16:size]
+                    del self.buffer[:size]
                     if data.startswith(prefix):
-                        reply = data[len(prefix) :].rstrip(b"\x1a\x19\x00\r\n").decode("utf-8")
+                        reply = data[len(prefix) :].rstrip(END).decode("utf-8")
                         if value == "QSTN" or value == reply:
                             return reply
                     continue
@@ -93,21 +107,53 @@ def parse_info(value):
     )
 
 
-def matches(config, xml):
-    for key, tag in (("receiver_model", "model"), ("receiver_mac", "macaddress")):
-        if not config.get(key):
-            continue
-        match = re.search(rf"<{tag}>([^<]*)</{tag}>", xml)
-        if not match:
-            return False
-        observed = match[1].strip()
-        expected = config[key]
-        if key == "receiver_mac":
-            observed = re.sub("[:-]", "", observed.upper())
-            expected = re.sub("[:-]", "", expected.upper())
-        if expected != observed:
-            return False
-    return True
+def normalize_mac(value):
+    return re.sub("[:-]", "", value.strip().upper())
+
+
+def ecn_identity(address):
+    # Some receivers answer IFA over TCP but ignore NRI. Use only the specified
+    # address and port for discovery. ECN never authorizes ARC commands.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1.0)
+        sock.connect((address, PORT))
+        sock.send(frame(b"!xECNQSTN\r"))
+        data = sock.recv(4096)
+    size = frame_size(data)
+    # The TX-RZ50 pads the datagram with zeroes after the declared frame.
+    if size > len(data) or data[size:].strip(b"\x00"):
+        raise ValueError("Invalid ECN datagram")
+    match = re.fullmatch(
+        rb"!1ECN([A-Za-z0-9][A-Za-z0-9 ._+-]{0,63})/60128/[A-Za-z0-9]{2}/([0-9a-fA-F]{12})",
+        data[16:size].rstrip(END),
+    )
+    if not match:
+        raise AudioError("mismatch")
+    return {
+        "receiver_model": match[1].decode("ascii").strip(),
+        "receiver_mac": match[2].decode("ascii").upper(),
+        "receiver_read_only": True,
+    }
+
+
+def identity(reader, cfg, allow_ecn):
+    if allow_ecn and cfg.get("receiver_read_only"):
+        return ecn_identity(cfg["receiver_ip"])
+    try:
+        xml = reader.query("NRI")
+    except TimeoutError:
+        # Never downgrade a mismatched, malformed or incomplete identity.
+        if not allow_ecn or reader.buffer:
+            raise
+        return ecn_identity(cfg["receiver_ip"])
+    model = re.search(r"<model>([^<]{1,64})</model>", xml)
+    mac = re.search(r"<macaddress>([^<]+)</macaddress>", xml)
+    if not model or not model[1].strip() or not mac:
+        raise AudioError("mismatch")
+    address = normalize_mac(mac[1])
+    if not re.fullmatch("[0-9A-F]{12}", address):
+        raise AudioError("mismatch")
+    return {"receiver_model": model[1].strip(), "receiver_mac": address}
 
 
 def read_audio(reader, expected):
@@ -127,15 +173,14 @@ def receiver_status(expected=""):
         config = receiver_config()
         if not config or config.get("enabled") is False:
             return {"state": "off"}
-        address = lan_ip(config.get("receiver_ip", ""))
-        with socket.create_connection((address, 60128), timeout=1.2) as sock:
-            sock.settimeout(1.6)
-            reader = Reader(sock)
-            if config.get("receiver_model") or config.get("receiver_mac"):
-                if not matches(config, reader.query("NRI")):
-                    return {"state": "mismatch"}
-            return read_audio(reader, expected)
-    except (OSError, ValueError, TypeError, AttributeError):
+        with connection(config, allow_ecn=True) as (reader, device):
+            info = read_audio(reader, expected)
+            if device.get("receiver_read_only"):
+                info["readOnly"] = True
+            return info
+    except AudioError:
+        return {"state": "mismatch"}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return {"state": "offline"}
 
 
@@ -147,6 +192,7 @@ def pairing():
         return {
             "ip": lan_ip(cfg.get("receiver_ip", "")),
             "model": cfg.get("receiver_model", ""),
+            "readOnly": bool(cfg.get("receiver_read_only")),
             "recoverable": can_recover(cfg),
             "pending": bool(read_config(settings_dir() / "arc.json").get("pending")),
         }
@@ -155,20 +201,24 @@ def pairing():
 
 
 def can_recover(cfg):
+    if cfg.get("receiver_read_only"):
+        return False
     return cfg.get("receiver_model") == "TX-RZ50" and bool(
         re.fullmatch("[0-9A-F]{12}", cfg.get("receiver_mac") or "")
     )
 
 
 @contextmanager
-def connection(cfg):
-    with socket.create_connection((lan_ip(cfg["receiver_ip"]), 60128), timeout=1.5) as sock:
+def connection(cfg, *, allow_ecn=False):
+    with socket.create_connection((lan_ip(cfg["receiver_ip"]), PORT), timeout=1.5) as sock:
         sock.settimeout(1.6)
         reader = Reader(sock)
-        xml = reader.query("NRI")
-        if not matches(cfg, xml):
+        device = identity(reader, cfg, allow_ecn)
+        if cfg.get("receiver_model") and cfg["receiver_model"] != device["receiver_model"]:
             raise AudioError("mismatch")
-        yield reader, xml
+        if cfg.get("receiver_mac") and normalize_mac(cfg["receiver_mac"]) != device["receiver_mac"]:
+            raise AudioError("mismatch")
+        yield reader, device
 
 
 def pair(ip):
@@ -180,15 +230,13 @@ def pair(ip):
     if ip.strip():
         try:
             cfg["receiver_ip"] = lan_ip(ip.strip())
-            with connection(cfg) as (_, xml):
-                model = re.search(r"<model>([^<]{1,64})</model>", xml)
-                mac = re.search(r"<macaddress>([a-fA-F0-9:-]+)</macaddress>", xml)
-                if not model or not mac:
-                    raise AudioError("mismatch")
-                cfg["receiver_model"] = model[1].strip()
-                cfg["receiver_mac"] = re.sub("[:-]", "", mac[1].upper())
-                if not re.fullmatch("[0-9A-F]{12}", cfg["receiver_mac"]):
-                    raise AudioError("mismatch")
+            with connection(cfg, allow_ecn=True) as (reader, device):
+                if device.get("receiver_read_only"):
+                    # UDP discovery alone doesn't establish a working TCP status channel.
+                    reader.query("IFA")
+                cfg.update(device)
+        except TimeoutError as exc:
+            raise AudioError("pair_timeout") from exc
         except (ValueError, OSError) as exc:
             raise AudioError("pair_failed") from exc
     save_config(settings_dir() / "receiver.json", cfg)
