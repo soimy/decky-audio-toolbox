@@ -89,6 +89,40 @@ class TestPairing(unittest.TestCase):
         self.udp = patched("socket.socket").return_value.__enter__.return_value
         self.udp.recv.return_value = self.ecn
 
+    def test_search_only_returns_unique_valid_local_receivers(self):
+        other = self.ecn.replace(b"TX-RZ50", b"TX-RZ70").replace(b"112233", b"445566")
+        self.udp.recvfrom.side_effect = [
+            (self.ecn, ("192.168.1.30", 60128)),
+            (self.ecn, ("192.168.1.30", 60128)),
+            (self.ecn, ("192.168.1.40", 60129)),
+            (self.ecn, ("203.0.113.1", 60128)),
+            (self.ecn[:12], ("192.168.1.4", 60128)),
+            (self.ecn.replace(b"!1ECN", b"!1IFA"), ("192.168.1.5", 60128)),
+            (other, ("192.168.1.9", 60128)),
+            TimeoutError(),
+        ]
+        with patch.object(avr, "save_config") as save:
+            self.assertEqual(
+                avr.discover_receivers(),
+                [
+                    {"ip": "192.168.1.9", "model": "TX-RZ70"},
+                    {"ip": "192.168.1.30", "model": "TX-RZ50"},
+                ],
+            )
+            save.assert_not_called()
+        self.udp.sendto.assert_called_once_with(frame(b"!xECNQSTN\r"), ("255.255.255.255", 60128))
+        self.tcp.sendall.assert_not_called()
+
+    def test_search_handles_silence_and_has_an_absolute_deadline(self):
+        self.udp.recvfrom.side_effect = TimeoutError()
+        self.assertEqual(avr.discover_receivers(), [])
+        self.udp.recvfrom.side_effect = None
+        self.udp.recvfrom.return_value = (self.ecn, (self.ip, 60128))
+        self.udp.reset_mock()
+        with patch("hdmi_receiver.time.monotonic", side_effect=[0, 0.1, 2]):
+            self.assertEqual(avr.discover_receivers(), [{"ip": self.ip, "model": "TX-RZ50"}])
+        self.udp.recvfrom.assert_called_once()
+
     def test_timeout_pairs_read_only_and_rechecks_identity_on_refresh(self):
         self.tcp.recv.side_effect = [TimeoutError(), self.ifa, self.ifa]
         avr.pair(self.ip)
@@ -114,6 +148,21 @@ class TestPairing(unittest.TestCase):
         avr.pair(self.ip)
         self.assertFalse(avr.pairing()["readOnly"])
         self.assertTrue(avr.pairing()["recoverable"])
+
+    def test_read_only_can_use_nri_after_udp_timeout_without_granting_arc(self):
+        self.tcp.recv.side_effect = [TimeoutError(), self.ifa, self.nri, self.ifa]
+        avr.pair(self.ip)
+        saved = avr.receiver_config()
+        self.udp.recv.side_effect = TimeoutError()
+        info = avr.receiver_status()
+        self.assertTrue(info["readOnly"])
+        self.assertEqual(info["channels"], "2.0 ch")
+        self.assertEqual(avr.receiver_config(), saved)
+        self.assertFalse(avr.pairing()["recoverable"])
+        self.tcp.recv.side_effect = [self.nri.replace(b"22:33", b"22:34")]
+        self.assertEqual(avr.receiver_status()["state"], "mismatch")
+        self.tcp.recv.side_effect = [TimeoutError()]
+        self.assertEqual(avr.receiver_status()["reason"], "receiver_timeout")
 
     def test_nri_mismatch_or_invalid_reply_never_falls_back(self):
         self.tcp.recv.side_effect = [

@@ -111,14 +111,7 @@ def normalize_mac(value):
     return re.sub("[:-]", "", value.strip().upper())
 
 
-def ecn_identity(address):
-    # Some receivers answer IFA over TCP but ignore NRI. Use only the specified
-    # address and port for discovery. ECN never authorizes ARC commands.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(1.0)
-        sock.connect((address, PORT))
-        sock.send(frame(b"!xECNQSTN\r"))
-        data = sock.recv(4096)
+def parse_ecn(data):
     size = frame_size(data)
     # The TX-RZ50 pads the datagram with zeroes after the declared frame.
     if size > len(data) or data[size:].strip(b"\x00"):
@@ -136,14 +129,55 @@ def ecn_identity(address):
     }
 
 
+def ecn_identity(address):
+    # Pairing and normal refresh only query the specified receiver.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1.0)
+        sock.connect((address, PORT))
+        sock.send(frame(b"!xECNQSTN\r"))
+        return parse_ecn(sock.recv(4096))
+
+
+def discover_receivers():
+    """An explicit LAN search suggests addresses. Only pair() can save one."""
+    found = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.sendto(frame(b"!xECNQSTN\r"), ("255.255.255.255", PORT))
+        deadline = time.monotonic() + 1.6
+        for _ in range(64):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sock.settimeout(remaining)
+            try:
+                data, (address, port) = sock.recvfrom(4096)
+            except TimeoutError:
+                break
+            if port != PORT:
+                continue
+            try:
+                ip = lan_ip(address)
+                found[ip] = parse_ecn(data)["receiver_model"]
+            except (ValueError, AudioError):
+                continue
+    return [{"ip": ip, "model": found[ip]} for ip in sorted(found, key=ipaddress.IPv4Address)]
+
+
 def identity(reader, cfg, allow_ecn):
-    if allow_ecn and cfg.get("receiver_read_only"):
-        return ecn_identity(cfg["receiver_ip"])
+    prefer_ecn = allow_ecn and cfg.get("receiver_read_only")
+    if prefer_ecn:
+        try:
+            return ecn_identity(cfg["receiver_ip"])
+        except (TimeoutError, ConnectionRefusedError):
+            # After a restart TCP identity may be available before UDP discovery.
+            # A read never changes the saved permission to control ARC.
+            pass
     try:
         xml = reader.query("NRI")
     except TimeoutError:
         # Never downgrade a mismatched, malformed or incomplete identity.
-        if not allow_ecn or reader.buffer:
+        if not allow_ecn or prefer_ecn or reader.buffer:
             raise
         return ecn_identity(cfg["receiver_ip"])
     model = re.search(r"<model>([^<]{1,64})</model>", xml)
@@ -175,11 +209,15 @@ def receiver_status(expected=""):
             return {"state": "off"}
         with connection(config, allow_ecn=True) as (reader, device):
             info = read_audio(reader, expected)
-            if device.get("receiver_read_only"):
+            if config.get("receiver_read_only") or device.get("receiver_read_only"):
                 info["readOnly"] = True
             return info
     except AudioError:
         return {"state": "mismatch"}
+    except TimeoutError:
+        return {"state": "offline", "reason": "receiver_timeout"}
+    except ConnectionRefusedError:
+        return {"state": "offline", "reason": "receiver_refused"}
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return {"state": "offline"}
 

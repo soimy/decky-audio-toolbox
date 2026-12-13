@@ -16,7 +16,7 @@ from hdmi_audio import (
 )
 from hdmi_eq import Equalizer
 from hdmi_preferences import AppModes, identify
-from hdmi_receiver import pair, pairing, receiver_status, recover, settings_dir
+from hdmi_receiver import discover_receivers, pair, pairing, receiver_status, recover, settings_dir
 
 logger = logging.getLogger("HDMI Audio")
 
@@ -29,6 +29,7 @@ class Plugin:
         self._apps = AppModes(settings_dir())
         self._eq = Equalizer(settings_dir())
         self._serial = asyncio.Lock()
+        self._receiver_lock = asyncio.Lock()
         self._candidate = None
         self._repair = None
         self._result = "idle"
@@ -104,7 +105,11 @@ class Plugin:
 
     async def get_receiver(self, expected: str = ""):
         mode = expected if expected in ("2.0", "5.1", "7.1") else ""
-        return await asyncio.to_thread(receiver_status, mode)
+        # Avoid simultaneous eISCP connections during a refresh and a profile switch.
+        async with self._receiver_lock:
+            if self._result == "running":
+                return {"state": "off"}
+            return await asyncio.to_thread(receiver_status, mode)
 
     def _sync(self, appid, name):
         key, label = identify(appid, name, self._runtime)
@@ -162,12 +167,22 @@ class Plugin:
                 return {**await asyncio.to_thread(self._status), "eqError": code}
             return await asyncio.to_thread(self._status)
 
+    async def search_receivers(self):
+        if self._result == "running":
+            return {"items": [], "error": "busy"}
+        try:
+            async with self._receiver_lock:
+                return {"items": await asyncio.to_thread(discover_receivers)}
+        except OSError:
+            return {"items": [], "error": "search_failed"}
+
     async def pair_receiver(self, ip: str):
         async with self._serial:
             try:
                 if self._result == "running":
                     raise AudioError("busy")
-                await asyncio.to_thread(pair, ip)
+                async with self._receiver_lock:
+                    await asyncio.to_thread(pair, ip)
                 self._result = "idle"
             except (AudioError, ValueError, OSError) as exc:
                 code = str(exc) if isinstance(exc, AudioError) else "pair_failed"
@@ -180,7 +195,8 @@ class Plugin:
 
     async def _run_repair(self, token):
         try:
-            self._result = await asyncio.to_thread(self._recover, token)
+            async with self._receiver_lock:
+                self._result = await asyncio.to_thread(self._recover, token)
         except AudioError as error:
             self._result = str(error)
         except Exception:
