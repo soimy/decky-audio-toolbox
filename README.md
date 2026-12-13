@@ -2,9 +2,15 @@
 
 [简体中文](README.zh-CN.md) · [Download plugin ZIP](https://github.com/soimy/decky-audio-toolbox/releases/latest)
 
-Select an audio output and switch HDMI PCM layouts from Steam's quick access menu, remember them per app, find an AutoEq profile for each headset and check what your receiver is actually getting.
+Choose your audio output from Steam's quick access menu. Save a different HDMI layout for each game, apply AutoEQ to your headphones or check the signal reaching an Onkyo receiver.
+
+![Audio Toolbox showing the HDMI and headphone panels with sample data](docs/audio-toolbox.png)
+
+*Two views of the panel with sample data. The headphone view includes the optional Virtual Surround Sound plugin.*
 
 ## Install or upgrade
+
+Audio Toolbox is distributed through [GitHub Releases](https://github.com/soimy/decky-audio-toolbox/releases). It is not listed in the default Decky store.
 
 1. Download the **decky-audio-toolbox-…zip** asset from Releases. The GitHub source archive lacks the compiled frontend.
 2. Enable Developer Mode in Decky settings. In Developer, choose **Install Plugin from ZIP File**.
@@ -69,4 +75,8 @@ No EasyEffects, external scripts, system configuration files or extra Python pac
 
 Use Node.js 22+, npm and Python 3.10+. Run `npm ci` followed by `npm run package`. This type-checks, builds, tests and creates a ZIP and SHA-256 file in `release/`. Automated tests use fake devices and network responses. The backend has been exercised on real HDMI/eARC and USB audio hardware in Bazzite desktop mode. The Decky panel and Steam app changes were simulated. Live Gaming Mode controller navigation is still unverified.
 
-[Third-party notices](THIRD_PARTY.md)
+The Decky CLI uses `pnpm-lock.yaml` for its container build. After a dependency change, update `package-lock.json` and run `pnpm import` to keep the lockfiles in sync.
+
+## License
+
+Audio Toolbox is released under the [MIT License](LICENSE). Bundled third-party components retain their [respective licenses](THIRD_PARTY.md).

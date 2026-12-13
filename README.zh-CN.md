@@ -4,7 +4,13 @@
 
 在 Steam 快捷菜单里选择音频输出，切换 HDMI 2.0、5.1 和 7.1，按应用记住声道，在线匹配耳机 AutoEq 预设，查看安桥功放输入并手动恢复 eARC。
 
+![Audio Toolbox 的 HDMI 输出和耳机界面示例](docs/audio-toolbox.zh-CN.png)
+
+*左右两图使用示例数据，右侧展示了同时安装 Virtual Surround Sound 时的耳机选项。*
+
 ## 安装和升级
+
+Audio Toolbox 通过 [GitHub Releases](https://github.com/soimy/decky-audio-toolbox/releases) 分发，尚未收录到 Decky 默认商店。
 
 1. 下载发布页的 `decky-audio-toolbox-版本号.zip`，不要选 GitHub 自动生成的源码压缩包。
 2. 在 Decky 设置中启用开发者模式，进入开发者页面，从 ZIP 安装插件。
@@ -67,4 +73,8 @@
 
 开发需 Node.js 22+、npm、Python 3.10+。依次运行 `npm ci` 和 `npm run package`。安装包与 SHA-256 校验文件在 `release/`。测试使用模拟设备，覆盖面板、偏好、自动回退、在线索引、EQ 缓存与 ARC 故障恢复。实机后端在 Bazzite 桌面会话验证，Gamescope 中的手柄导航仍待验证。
 
-[第三方组件说明](THIRD_PARTY.md)
+Decky CLI 的容器构建使用 `pnpm-lock.yaml`。更改依赖后，请更新 `package-lock.json` 并运行 `pnpm import` 同步锁文件。
+
+## 许可证
+
+Audio Toolbox 采用 [MIT 许可证](LICENSE)。附带的第三方组件保留[各自的许可证](THIRD_PARTY.md)。
