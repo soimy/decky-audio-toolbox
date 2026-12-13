@@ -1,0 +1,12 @@
+{
+  "README.zh-CN.md": "README.zh-CN.md",
+  "THIRD_PARTY.md": "THIRD_PARTY.md",
+  "docs/audio-toolbox.png": "docs/audio-toolbox.png",
+  "docs/audio-toolbox.zh-CN.png": "docs/audio-toolbox.zh-CN.png",
+  "assets/AutoEq-LICENSE.txt": "assets/AutoEq-LICENSE.txt",
+  "third_party/decky-api/LICENSE": "node_modules/@decky/api/LICENSE",
+  "third_party/decky-api/package.json": "node_modules/@decky/api/package.json",
+  "third_party/decky-api/source/index.ts": "node_modules/@decky/api/src/index.ts",
+  "third_party/decky-api/source/types.ts": "node_modules/@decky/api/src/types.ts",
+  "third_party/decky-api/source/types.d.ts": "node_modules/@decky/api/src/types.d.ts"
+}

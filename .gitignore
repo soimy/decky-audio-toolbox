@@ -13,3 +13,6 @@ preferences.json
 equalizers.json
 arc.json
 curves/
+
+# Distribution files staged by the Decky CLI builder
+/defaults/

@@ -15,6 +15,7 @@ archive = release / f"{directory}-{package['version']}.zip"
 files = {
     name: root / name
     for name in (
+        "LICENSE",
         "plugin.json",
         "package.json",
         "dist/index.js",
@@ -24,16 +25,12 @@ files = {
         "py_modules/hdmi_eq.py",
         "py_modules/hdmi_store.py",
         "py_modules/hdmi_catalog.py",
-        "assets/AutoEq-LICENSE.txt",
         "py_modules/hdmi_receiver.py",
         "README.md",
-        "README.zh-CN.md",
-        "THIRD_PARTY.md",
     )
 }
-sdk = root / "node_modules" / "@decky" / "api"
-for name in ("LICENSE", "package.json", "src/index.ts", "src/types.ts", "src/types.d.ts"):
-    files["third_party/decky-api/" + name] = sdk / name
+extras = json.loads((root / "scripts/extra-files.json").read_text())
+files.update({dest: root / source for dest, source in extras.items()})
 
 with ZipFile(archive, "w") as z:
     for name, path in sorted(files.items()):
