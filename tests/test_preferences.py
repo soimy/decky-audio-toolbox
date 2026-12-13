@@ -99,3 +99,42 @@ class TestController(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await app.get_status())["output"]["mode"], "7.1")
             self.assertTrue(await app.sync_app("55", "Game"))
             self.assertEqual((await app.get_status())["output"]["mode"], "2.0")
+
+    async def test_explicit_output_switch_releases_previous_app_restoration(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict(os.environ, {"DECKY_PLUGIN_SETTINGS_DIR": d}),
+            patch("hdmi_eq.devices", return_value={}),
+        ):
+            app = Plugin()
+            app._pulse = p = Server()
+            app._lock = Path(d) / "lock"
+            app._runtime = Path(d)
+            usb = dict(
+                p.sink,
+                index=32,
+                name="headset",
+                active_port="analog-output-headphones",
+                properties={},
+            )
+            items = p.items
+            p.items = lambda kind: items(kind) + ([usb] if kind == "sinks" else [])
+            await app.sync_app("55", "Game")
+            state = await app.get_status()
+            state = await app.set_mode(state["output"]["token"], "2.0", "steam:55")
+            target = state["devices"][1]["token"]
+            app._result = "running"
+            self.assertEqual((await app.set_output(target))["error"], "busy")
+            app._result = "idle"
+            self.assertEqual((await app.set_output("invalid"))["error"], "changed")
+            self.assertTrue(app._apps.owner)
+            state = await app.set_output(target)
+            self.assertNotIn("output", state)
+            self.assertNotIn("error", state)
+            self.assertTrue(state["devices"][1]["selected"])
+            self.assertIsNone(app._apps.owner)
+            state = await app.set_output(state["devices"][0]["token"])
+            self.assertEqual(state["output"]["mode"], "2.0")
+            await app.sync_app("", "")
+            await app.sync_app("", "")
+            self.assertEqual((await app.get_status())["output"]["mode"], "2.0")

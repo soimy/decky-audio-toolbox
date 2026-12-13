@@ -7,7 +7,16 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
-from hdmi_audio import AudioError, PROFILES, Switcher, discover, exclusive, levels
+from hdmi_audio import (
+    AudioError,
+    PROFILES,
+    Switcher,
+    audio_devices,
+    discover,
+    exclusive,
+    levels,
+    select_device,
+)
 
 PORT = "hdmi-output-2"
 CARD = "alsa_card.test"
@@ -236,3 +245,88 @@ class TestHandshake(unittest.TestCase):
 
         Pulse().prime({**Server().sink, "state": "SUSPENDED"})
         run.assert_called_once()
+
+
+class TestDevices(unittest.TestCase):
+    def setUp(self):
+        self.pulse = Server()
+        self.usb = {
+            "name": "alsa_output.usb-test.analog-stereo",
+            "index": 20,
+            "active_port": "analog-output",
+            "description": "USB stereo",
+            "ports": [{"name": "analog-output", "type": "Analog"}],
+            "channel_map": "front-left,front-right",
+            "mute": False,
+            "sample_specification": "s16le 2ch 44100Hz",
+            "properties": {
+                "device.form_factor": "headset",
+                "object.serial": "24",
+                "node.nick": "Wireless headset",
+            },
+        }
+        virtual = dict(self.usb, name="input.virtual-surround-sound", index=40)
+        self.extra = [self.usb, virtual]
+        items = self.pulse.items
+        self.pulse.items = lambda kind: items(kind) + (
+            copy.deepcopy(self.extra) if kind == "sinks" else []
+        )
+
+    def test_switch_both_ways_preserves_card_and_does_not_move_pinned_streams(self):
+        hdmi, usb = audio_devices(self.pulse)
+        self.assertEqual(hdmi.status()["label"], "Test TV")
+        self.assertEqual(usb.status()["kind"], "headphones")
+        self.assertEqual(usb.status()["channels"], 2)
+        self.assertEqual(usb.status()["serial"], "24")
+        self.assertEqual(usb.status()["label"], "Wireless headset")
+        select_device(self.pulse, hdmi.token)
+        self.assertFalse(self.pulse.changes)
+        select_device(self.pulse, usb.token)
+        self.assertFalse(discover(self.pulse).selected)
+        self.assertTrue(audio_devices(self.pulse)[1].selected)
+        with self.assertRaisesRegex(AudioError, "changed"):
+            select_device(self.pulse, hdmi.token)
+        select_device(self.pulse, audio_devices(self.pulse)[0].token)
+        self.assertEqual(
+            self.pulse.changes,
+            [
+                ("set-default-sink", self.usb["name"]),
+                ("set-default-sink", self.pulse.sink["name"]),
+            ],
+        )
+        self.assertTrue(discover(self.pulse).selected)
+
+    def test_reused_index_invalid_token_and_unavailable_outputs(self):
+        token = audio_devices(self.pulse)[1].token
+        self.usb["properties"]["object.serial"] = "25"
+        for value in [token, self.usb["name"], "input.virtual-surround-sound", None]:
+            with self.assertRaisesRegex(AudioError, "changed"):
+                select_device(self.pulse, value)
+        self.usb["ports"][0]["availability"] = "not available"
+        self.assertEqual(len(audio_devices(self.pulse)), 1)
+        self.assertFalse(self.pulse.changes)
+
+    def test_usb_without_hdmi_and_port_classification(self):
+        self.pulse.hide = self.pulse.card["active_profile"]
+        self.pulse.default = self.usb["name"]
+        self.usb["properties"] = {}
+        self.usb["description"] = "Built-in Audio"
+        for port, expected in [
+            ("analog-output-headphones", "headphones"),
+            ("analog-output-speaker", "speaker"),
+            ("iec958-stereo-output", "digital"),
+            ("analog-output", "other"),
+        ]:
+            self.usb["active_port"] = port
+            devices = audio_devices(self.pulse)
+            self.assertEqual(len(devices), 1)
+            self.assertEqual(devices[0].status()["kind"], expected)
+        self.usb["properties"]["device.form_factor"] = "headphone"
+        self.assertEqual(audio_devices(self.pulse)[0].status()["kind"], "headphones")
+
+    def test_failure_to_switch_is_reported(self):
+        token = audio_devices(self.pulse)[1].token
+        run = self.pulse.run
+        self.pulse.run = lambda cmd, *args: None if cmd == "set-default-sink" else run(cmd, *args)
+        with self.assertRaisesRegex(AudioError, "verify"):
+            select_device(self.pulse, token)

@@ -1,4 +1,4 @@
-"""Manual HDMI profile changes on a user's PulseAudio-compatible server."""
+"""Output selection and HDMI profiles on a user's PulseAudio-compatible server."""
 
 import fcntl
 import hashlib
@@ -140,7 +140,7 @@ def profiles_for(card, port):
 
 def connected(card, port_name):
     port = card.get("ports", {}).get(port_name)
-    if not port or port.get("availability") in ("unavailable", "no", False):
+    if not port or port.get("availability") in ("not available", "unavailable", "no", False):
         return None
     if not port_name.startswith("hdmi-output-") and port.get("type") != "HDMI":
         return None
@@ -151,26 +151,140 @@ def display(port):
     return port.get("properties", {}).get("device.product.name") or port["description"]
 
 
-def discover(pulse):
+@dataclass
+class Device:
+    sink: dict
+    default: str
+    hdmi: Output | None
+
+    @property
+    def selected(self):
+        return self.sink["name"] == self.default
+
+    @property
+    def identity(self):
+        return (
+            self.sink["name"],
+            self.sink["index"],
+            self.sink.get("properties", {}).get("object.serial"),
+            self.sink.get("active_port"),
+        )
+
+    @property
+    def token(self):
+        key = [self.identity, self.default]
+        return hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
+
+    def status(self):
+        sink = self.sink
+        props = sink.get("properties", {})
+        port = active_port(sink)
+        kind = device_kind(sink, port) if not self.hdmi else "hdmi"
+        label = (
+            self.hdmi.monitor
+            if self.hdmi
+            else (props.get("node.nick") or sink.get("description") or sink["name"])
+        )
+        return {
+            "token": self.token,
+            "index": sink["index"],
+            "serial": str(props.get("object.serial") or ""),
+            "label": label,
+            "kind": kind,
+            "selected": self.selected,
+            "muted": sink["mute"],
+            "format": sink["sample_specification"],
+            "channels": len(channels(sink)),
+        }
+
+
+def active_port(sink):
+    return next((p for p in sink.get("ports", []) if p.get("name") == sink.get("active_port")), {})
+
+
+def device_kind(sink, port):
+    props = sink.get("properties", {})
+    route = " ".join(
+        str(v or "")
+        for v in (sink.get("active_port"), port.get("type"), props.get("device.profile.name"))
+    ).lower()
+    if "hdmi" in route or "displayport" in route:
+        return "hdmi"
+    if re.search(r"spdif|iec958", route):
+        return "digital"
+    if re.search(r"speaker|line.?out", route):
+        return "speaker"
+    if re.search(r"headphone|headset|earpiece", route):
+        return "headphones"
+    form = str(props.get("device.form_factor", "")).lower()
+    if form in ("speaker", "hifi", "soundbar"):
+        return "speaker"
+    labels = " ".join(
+        str(v or "")
+        for v in (
+            form,
+            props.get("device.icon_name"),
+            props.get("node.nick"),
+            props.get("device.product.name"),
+            port.get("description"),
+            sink.get("description"),
+        )
+    )
+    if re.search(r"headphone|headset|earbud|earphone|airpods|耳机", labels, re.I):
+        return "headphones"
+    return "other"
+
+
+def audio_devices(pulse):
+    """Use one snapshot for the default, the device list and the HDMI controls."""
     cards = {card["name"]: card for card in pulse.items("cards")}
     default = pulse.run("get-default-sink")
-    candidates = []
+    devices = []
     for sink in pulse.items("sinks"):
+        if sink["name"] != default:
+            # The surround plugin's processing nodes are never physical destinations.
+            if sink["name"] in ("input.virtual-surround-sound", "input.virtual-sink", "auto_null"):
+                continue
+            if active_port(sink).get("availability") in (
+                "not available",
+                "unavailable",
+                "no",
+                False,
+            ):
+                continue
         card = cards.get(sink.get("properties", {}).get("device.name"))
-        if not card:
-            continue
         port_name = sink.get("active_port") or ""
-        port = connected(card, port_name)
-        if not port:
-            continue
-        profiles = profiles_for(card, port)
-        mode = next((m for m, p in profiles.items() if p == card["active_profile"]), None)
-        if not mode:
-            continue
-        out = Output(card["name"], port_name, display(port), profiles, mode, sink, default)
+        port = connected(card, port_name) if card else None
+        hdmi = None
+        if port:
+            profiles = profiles_for(card, port)
+            mode = next((m for m, p in profiles.items() if p == card["active_profile"]), None)
+            if mode:
+                hdmi = Output(card["name"], port_name, display(port), profiles, mode, sink, default)
+        devices.append(Device(sink, default, hdmi))
+    return devices
+
+
+def select_device(pulse, token):
+    devices = audio_devices(pulse)
+    target = next((d for d in devices if d.token == token), None)
+    if not target:
+        raise AudioError("changed")
+    if target.selected:
+        return False
+    # Let the session manager follow the new default. Explicitly pinned streams,
+    # per-device volumes and existing card profiles belong to their owners.
+    pulse.run("set-default-sink", target.sink["name"])
+    if not any(d.selected and d.identity == target.identity for d in audio_devices(pulse)):
+        raise AudioError("verify")
+    return True
+
+
+def discover(pulse):
+    candidates = [d.hdmi for d in audio_devices(pulse) if d.hdmi]
+    for out in candidates:
         if out.selected:
             return out
-        candidates.append(out)
     if len(candidates) != 1:
         raise AudioError("ambiguous" if candidates else "no_hdmi")
     return candidates[0]

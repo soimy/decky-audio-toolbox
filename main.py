@@ -5,7 +5,15 @@ import logging
 import os
 from pathlib import Path
 
-from hdmi_audio import AudioError, Pulse, Switcher, discover, exclusive
+from hdmi_audio import (
+    AudioError,
+    Pulse,
+    Switcher,
+    audio_devices,
+    discover,
+    exclusive,
+    select_device,
+)
 from hdmi_eq import Equalizer
 from hdmi_preferences import AppModes, identify
 from hdmi_receiver import pair, pairing, receiver_status, recover, settings_dir
@@ -33,11 +41,17 @@ class Plugin:
             "recovery": self._result,
         }
         try:
-            state["output"] = discover(self._pulse).status()
+            devices = audio_devices(self._pulse)
+            state["devices"] = [device.status() for device in devices]
+            current = next((device for device in devices if device.selected), None)
+            if current and current.hdmi:
+                state["output"] = current.hdmi.status()
+            elif not devices:
+                state["error"] = "no_output"
         except AudioError as error:
             state["error"] = str(error)
         except Exception:
-            logger.exception("Could not read HDMI status")
+            logger.exception("Could not read audio status")
             state["error"] = "pulse"
         return state
 
@@ -61,6 +75,24 @@ class Plugin:
     async def get_status(self):
         async with self._serial:
             return await asyncio.to_thread(self._status)
+
+    def _select_device(self, token):
+        try:
+            with exclusive(self._lock):
+                if select_device(self._pulse, token):
+                    self._apps.release()
+            return self._status()
+        except AudioError as error:
+            return {**self._status(), "error": str(error)}
+        except Exception:
+            logger.exception("Could not select output")
+            return {**self._status(), "error": "verify"}
+
+    async def set_output(self, token: str):
+        async with self._serial:
+            if self._result == "running":
+                return {**await asyncio.to_thread(self._status), "error": "busy"}
+            return await asyncio.to_thread(self._select_device, token)
 
     async def set_mode(self, token: str, mode: str, key: str = ""):
         if not isinstance(token, str) or mode not in ("2.0", "5.1", "7.1", "restore"):
