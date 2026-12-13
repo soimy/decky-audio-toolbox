@@ -9,6 +9,7 @@ import {
   showModal,
 } from "@decky/ui";
 import { useState } from "react";
+import { name as pluginName } from "../plugin.json";
 import { watchApps } from "./apps";
 import { type Audio, errors, type Mode, repairMessages, useAudio } from "./audio";
 import { Equalizer } from "./equalizer";
@@ -184,9 +185,9 @@ function Panel() {
 }
 
 export default definePlugin(() => ({
-  name: "HDMI Audio",
-  titleView: <>{t("HDMI 音频", "HDMI Audio")}</>,
-  icon: <Icon name="hdmi" />,
+  name: pluginName,
+  titleView: <>{pluginName}</>,
+  icon: <Icon name="mixer" />,
   content: <Panel />,
   onDismount: watchApps(),
 }));

@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { type Audio, type Device, errors } from "./audio";
 
 const glyphs = {
+  mixer: "M5 3v9m0 5v4 M12 3v3m0 5v10 M19 3v11m0 5v2 M2.5 12h5v5h-5z M9.5 6h5v5h-5z M16.5 14h5v5h-5z",
   hdmi: "M3 6h18v8l-4 4H7l-4-4Z M8 10v3m4-3v3m4-3v3",
   headphones: "M3 15v-3a9 9 0 0 1 18 0v3 M3 14h4v7H5a2 2 0 0 1-2-2Z M21 14h-4v7h2a2 2 0 0 0 2-2Z",
   speaker: "M3 9h4l5-4v14l-5-4H3Z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",

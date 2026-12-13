@@ -1,14 +1,16 @@
-# HDMI Audio for Decky
+# Audio Toolbox for Decky
 
-[简体中文](README.zh-CN.md) · [Download plugin ZIP](https://github.com/soimy/decky-hdmi-audio/releases/latest)
+[简体中文](README.zh-CN.md) · [Download plugin ZIP](https://github.com/soimy/decky-audio-toolbox/releases/latest)
 
 Select an audio output and switch HDMI PCM layouts from Steam's quick access menu, remember them per app, find an AutoEq profile for each headset and check what your receiver is actually getting.
 
 ## Install or upgrade
 
-1. Download the **decky-hdmi-audio-…zip** asset from Releases. The GitHub source archive lacks the compiled frontend.
+1. Download the **decky-audio-toolbox-…zip** asset from Releases. The GitHub source archive lacks the compiled frontend.
 2. Enable Developer Mode in Decky settings. In Developer, choose **Install Plugin from ZIP File**.
-3. Open **Quick Access → Decky → HDMI Audio**. Configure the plugin right there. If 0.1 used an external AV helper configuration, connect the receiver once in the panel after upgrading.
+3. Open **Quick Access → Decky → Audio Toolbox**. Configure the plugin right there. If 0.1 used an external AV helper configuration, connect the receiver once in the panel after upgrading.
+
+**Upgrading from HDMI Audio** · Disable the old plugin in Decky before installing Audio Toolbox. On first launch, Audio Toolbox copies app preferences, receiver and ARC state, and saved AutoEQ profiles from the previous settings directory if the new one has no settings. Check your settings before removing the old plugin.
 
 ## Main panel and settings
 

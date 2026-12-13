@@ -1,14 +1,16 @@
-# Decky HDMI 音频
+# Audio Toolbox for Decky
 
-[English](README.md) · [下载插件 ZIP](https://github.com/soimy/decky-hdmi-audio/releases/latest)
+[English](README.md) · [下载插件 ZIP](https://github.com/soimy/decky-audio-toolbox/releases/latest)
 
 在 Steam 快捷菜单里选择音频输出，切换 HDMI 2.0、5.1 和 7.1，按应用记住声道，在线匹配耳机 AutoEq 预设，查看安桥功放输入并手动恢复 eARC。
 
 ## 安装和升级
 
-1. 下载发布页的 `decky-hdmi-audio-版本号.zip`，不要选 GitHub 自动生成的源码压缩包。
+1. 下载发布页的 `decky-audio-toolbox-版本号.zip`，不要选 GitHub 自动生成的源码压缩包。
 2. 在 Decky 设置中启用开发者模式，进入开发者页面，从 ZIP 安装插件。
-3. 打开「快捷菜单 → Decky → HDMI 音频」。所有选项都在面板内设置。升级自 0.1 时，如之前依靠系统脚本查询功放，请在面板中重新连接一次。
+3. 打开「快捷菜单 → Decky → Audio Toolbox」。所有选项都在面板内设置。升级自 0.1 时，如之前依靠系统脚本查询功放，请在面板中重新连接一次。
+
+**从 HDMI Audio 升级** · 在 Decky 中停用旧插件后安装 Audio Toolbox。首次启动时，如果新设置目录中没有已有配置，插件会从旧目录复制应用偏好、功放绑定、ARC 恢复记录及 AutoEQ 预设。核对设置后即可移除旧插件。
 
 ## 主页面与设置
 

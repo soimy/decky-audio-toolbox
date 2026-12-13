@@ -1,10 +1,10 @@
 {
-  "name": "HDMI Audio",
+  "name": "Audio Toolbox",
   "author": "soimy",
   "flags": [],
   "api_version": 1,
   "publish": {
     "tags": ["audio", "hdmi", "surround", "autoeq"],
-    "description": "Remember HDMI channels per app, match AutoEq headphone profiles online and recover Onkyo TV audio."
+    "description": "Switch outputs, save HDMI layouts per app, tune headphones with AutoEQ and check Onkyo receiver audio."
   }
 }

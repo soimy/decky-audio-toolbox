@@ -11,6 +11,7 @@ import {
 } from "@decky/ui";
 import { useState } from "react";
 import { author, repository, version } from "../package.json";
+import { name as pluginName } from "../plugin.json";
 import { type Audio, errors } from "./audio";
 import { Icon, Info, Notice, Toolbar } from "./panel";
 import { t } from "./i18n";
@@ -218,7 +219,7 @@ export function Settings({ audio, back }: { audio: Audio; back: () => void }) {
       </PanelSection>
       <PanelSection title={t("关于插件", "About")}>
         <PanelSectionRow>
-          <Info label="HDMI Audio" value={`v${version}`} />
+          <Info label={pluginName} value={`v${version}`} />
           <Info label={t("作者", "Author")} value={author} />
         </PanelSectionRow>
         <PanelSectionRow>

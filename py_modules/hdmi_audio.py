@@ -65,7 +65,7 @@ class Pulse:
                     "--rate=48000",
                     "--latency-msec=50",
                     f"--channels={count}",
-                    "--client-name=HDMI Audio",
+                    "--client-name=Audio Toolbox",
                     "--stream-name=Silent handshake",
                     "--device=" + sink["name"],
                     "--channel-map=" + sink["channel_map"],

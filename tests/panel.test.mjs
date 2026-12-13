@@ -69,7 +69,7 @@ Object.assign(globalThis, {
 window.LocalizationManager = { m_strLanguage: "schinese" };
 window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit = {
   connect: (version, name) => {
-    assert.equal(name, "HDMI Audio");
+    assert.equal(name, "Audio Toolbox");
     return {
       _version: version,
       useQuickAccessVisible: () => visible,
@@ -140,6 +140,17 @@ async function mount(t, callback) {
   await act(async () => root.render(instance.content));
   return root;
 }
+
+test("the Decky plugin and its localized panel share the Audio Toolbox name", () => {
+  respond = async () => false;
+  const instance = plugin();
+  try {
+    assert.equal(instance.name, "Audio Toolbox");
+    assert.equal(instance.titleView.props.children, "Audio Toolbox");
+  } finally {
+    instance.onDismount();
+  }
+});
 
 test("the hidden panel makes no requests", async (t) => {
   visible = false;
@@ -399,10 +410,10 @@ test("settings contain the repository link and metadata and support controller b
   await clickIcon("设置");
   assert.equal(control("输出设备"), null);
   assert.ok(control("局域网 IPv4 地址"));
-  assert.match(main.textContent, /HDMI Audio.*v\d+\.\d+\.\d+.*作者.*soimy/);
+  assert.match(main.textContent, /Audio Toolbox.*v\d+\.\d+\.\d+.*作者.*soimy/);
   const repo = find("GitHub");
   await act(async () => repo.click());
-  assert.equal(url, "https://github.com/soimy/decky-hdmi-audio");
+  assert.equal(url, "https://github.com/soimy/decky-audio-toolbox");
   await act(async () =>
     repo.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
   );

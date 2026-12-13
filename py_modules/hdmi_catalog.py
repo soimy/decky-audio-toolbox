@@ -37,7 +37,7 @@ def fetch(relative, limit, etag=""):
         "raw.githubusercontent.com", timeout=7, context=https_context()
     )
     try:
-        headers = {"User-Agent": "decky-hdmi-audio", "Cache-Control": "no-cache"}
+        headers = {"User-Agent": "decky-audio-toolbox", "Cache-Control": "no-cache"}
         if etag:
             headers["If-None-Match"] = etag
         conn.request("GET", ROOT + relative, headers=headers)

@@ -17,17 +17,23 @@ from hdmi_audio import (
 from hdmi_eq import Equalizer
 from hdmi_preferences import AppModes, identify
 from hdmi_receiver import discover_receivers, pair, pairing, receiver_status, recover, settings_dir
+from hdmi_store import migrate_settings
 
-logger = logging.getLogger("HDMI Audio")
+logger = logging.getLogger("Audio Toolbox")
 
 
 class Plugin:
     def __init__(self):
         self._pulse = Pulse()
         self._runtime = Path(f"/run/user/{os.getuid()}")
-        self._lock = self._runtime / "decky-hdmi-audio.lock"
-        self._apps = AppModes(settings_dir())
-        self._eq = Equalizer(settings_dir())
+        self._lock = self._runtime / "decky-audio-toolbox.lock"
+        folder = settings_dir()
+        try:
+            migrate_settings(folder)
+        except OSError:
+            logger.exception("Could not import previous audio settings")
+        self._apps = AppModes(folder)
+        self._eq = Equalizer(folder)
         self._serial = asyncio.Lock()
         self._receiver_lock = asyncio.Lock()
         self._candidate = None

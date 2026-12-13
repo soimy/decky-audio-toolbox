@@ -18,7 +18,7 @@ END = b"\x1a\x19\x00\r\n"
 
 def settings_dir():
     return Path(
-        os.environ.get("DECKY_PLUGIN_SETTINGS_DIR") or f"/run/user/{os.getuid()}/decky-hdmi-audio"
+        os.environ.get("DECKY_PLUGIN_SETTINGS_DIR") or f"/run/user/{os.getuid()}/decky-audio-toolbox"
     )
 
 
