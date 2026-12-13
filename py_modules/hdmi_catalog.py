@@ -3,6 +3,7 @@
 import hashlib
 import http.client
 import re
+import ssl
 import threading
 import time
 from urllib.parse import quote, unquote
@@ -14,8 +15,27 @@ PAGE = 5
 ALIASES = {"usb046d:0aba": "Logitech G PRO X LIGHTSPEED"}
 
 
+def https_context():
+    # Decky's bundled OpenSSL may look for certificates at its build-time paths.
+    context = ssl.create_default_context()
+    for bundle in (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/ssl/cert.pem",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+    ):
+        try:
+            context.load_verify_locations(cafile=bundle)
+            break
+        except OSError:
+            continue
+    return context
+
+
 def fetch(relative, limit, etag=""):
-    conn = http.client.HTTPSConnection("raw.githubusercontent.com", timeout=7)
+    conn = http.client.HTTPSConnection(
+        "raw.githubusercontent.com", timeout=7, context=https_context()
+    )
     try:
         headers = {"User-Agent": "decky-hdmi-audio", "Cache-Control": "no-cache"}
         if etag:
@@ -30,6 +50,8 @@ def fetch(relative, limit, etag=""):
         if len(data) > limit:
             raise AudioError("invalid_curve")
         return data.decode("utf-8-sig"), response.getheader("ETag", "")
+    except ssl.SSLCertVerificationError as exc:
+        raise AudioError("certificate") from exc
     except (OSError, http.client.HTTPException, UnicodeError) as exc:
         raise AudioError("network") from exc
     finally:

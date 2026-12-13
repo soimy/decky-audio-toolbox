@@ -1,5 +1,6 @@
 import hashlib
 import json
+import ssl
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 from hdmi_audio import AudioError
-from hdmi_catalog import Catalog, parse_index, validate
+from hdmi_catalog import Catalog, fetch, https_context, parse_index, validate
 from hdmi_eq import Equalizer, outputs
 
 INDEX = """# Index
@@ -39,6 +40,22 @@ def node(name="alsa_output.usb-Example.analog-stereo", idx=7, api="alsa", channe
 
 
 class TestCatalog(unittest.TestCase):
+    def test_decky_uses_host_ca_bundle_and_verifies_certificates(self):
+        with patch("hdmi_catalog.ssl.create_default_context") as create:
+            create.return_value.load_verify_locations.side_effect = [FileNotFoundError(), None]
+            context = https_context()
+            self.assertEqual(context.load_verify_locations.call_count, 2)
+            context.load_verify_locations.assert_called_with(cafile="/etc/ssl/cert.pem")
+        with patch("hdmi_catalog.http.client.HTTPSConnection") as connect:
+            conn = connect.return_value
+            conn.request.side_effect = ssl.SSLCertVerificationError()
+            with self.assertRaisesRegex(AudioError, "certificate"):
+                fetch("INDEX.md", 4096)
+            ctx = connect.call_args.kwargs["context"]
+            self.assertTrue(ctx.check_hostname)
+            self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+            conn.close.assert_called_once()
+
     def test_refresh_and_caching(self):
         c = Catalog()
         with patch(
