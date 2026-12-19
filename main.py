@@ -10,6 +10,7 @@ from hdmi_audio import (
     Pulse,
     Switcher,
     audio_devices,
+    current_output,
     discover,
     exclusive,
     select_device,
@@ -33,12 +34,16 @@ class Plugin:
         except OSError:
             logger.exception("Could not import previous audio settings")
         self._apps = AppModes(folder)
-        self._eq = Equalizer(folder)
+        self._eq = Equalizer(folder, self._selected_headphones)
         self._serial = asyncio.Lock()
         self._receiver_lock = asyncio.Lock()
         self._candidate = None
         self._repair = None
         self._result = "idle"
+
+    def _selected_headphones(self):
+        output = current_output(self._pulse, self._pulse.items("sinks"))
+        return output.serial if output.kind == "headphones" else ""
 
     def _status(self):
         state = {
@@ -86,8 +91,12 @@ class Plugin:
     def _select_device(self, token):
         try:
             with exclusive(self._lock):
-                if select_device(self._pulse, token):
+                changed = select_device(self._pulse, token)
+                if changed:
                     self._apps.release()
+                self._eq.refresh()
+                if changed and self._eq.error == "eq_failed":
+                    return {**self._status(), "error": "eq_switch_failed"}
             return self._status()
         except AudioError as error:
             return {**self._status(), "error": str(error)}
@@ -138,10 +147,10 @@ class Plugin:
     async def sync_app(self, appid: str, name: str):
         async with self._serial:
             try:
-                refreshed = await asyncio.to_thread(self._eq.refresh)
                 if self._result == "running":
-                    return refreshed
-                return await asyncio.to_thread(self._sync, appid, name) or refreshed
+                    return False
+                changed = await asyncio.to_thread(self._sync, appid, name)
+                return await asyncio.to_thread(self._eq.refresh) or changed
             except AudioError:
                 # A competing recovery has the file lock. Retry on a later sample.
                 return False
@@ -219,3 +228,5 @@ class Plugin:
     async def _unload(self):
         if self._repair is not None:
             await asyncio.shield(self._repair)
+        async with self._serial:
+            await asyncio.to_thread(self._eq.refresh, unload=True)

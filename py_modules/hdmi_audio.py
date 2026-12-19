@@ -15,6 +15,22 @@ INVALID_STATE = (KeyError, TypeError, ValueError, IndexError, AttributeError)
 
 PROFILES = {"2.0": "stereo", "5.1": "surround", "7.1": "surround71"}
 CHANNELS = {"2.0": 2, "5.1": 6, "7.1": 8}
+# Some filter chains omit node.virtual in the PulseAudio view.
+VIRTUAL_OUTPUT_NAMES = {
+    "auto_null",
+    "input.virtual-sink",
+    "input.virtual-surround-sound",
+    "input.vss-filter",
+    "Virtual Surround Sound",
+}
+
+
+def is_virtual_output(name, props):
+    return (
+        name in VIRTUAL_OUTPUT_NAMES
+        or str(props.get("node.virtual")).lower() in ("true", "1", "yes")
+        or props.get("device.class") == "filter"
+    )
 
 
 class AudioError(Exception):
@@ -175,11 +191,17 @@ class Device:
         key = [self.identity, self.default]
         return hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
 
+    @property
+    def kind(self):
+        return "hdmi" if self.hdmi else device_kind(self.sink, active_port(self.sink))
+
+    @property
+    def serial(self):
+        return str(self.sink.get("properties", {}).get("object.serial") or "")
+
     def status(self):
         sink = self.sink
         props = sink.get("properties", {})
-        port = active_port(sink)
-        kind = device_kind(sink, port) if not self.hdmi else "hdmi"
         label = (
             self.hdmi.monitor
             if self.hdmi
@@ -187,10 +209,9 @@ class Device:
         )
         return {
             "token": self.token,
-            "index": sink["index"],
-            "serial": str(props.get("object.serial") or ""),
+            "serial": self.serial,
             "label": label,
-            "kind": kind,
+            "kind": self.kind,
             "selected": self.selected,
             "muted": sink["mute"],
             "format": sink["sample_specification"],
@@ -204,6 +225,8 @@ def active_port(sink):
 
 def device_kind(sink, port):
     props = sink.get("properties", {})
+    if is_virtual_output(sink["name"], props):
+        return "other"
     route = " ".join(
         str(v or "")
         for v in (sink.get("active_port"), port.get("type"), props.get("device.profile.name"))
@@ -235,16 +258,28 @@ def device_kind(sink, port):
     return "other"
 
 
+def current_output(pulse, sinks):
+    """Resolve the active port, including changes on the same ALSA node."""
+    default = pulse.run("get-default-sink")
+    sink = next((s for s in sinks if s["name"] == default), None)
+    if not sink:
+        raise AudioError("changed")
+    return Device(sink, default, None)
+
+
 def audio_devices(pulse):
     """Use one snapshot for the default, the device list and the HDMI controls."""
     cards = {card["name"]: card for card in pulse.items("cards")}
     default = pulse.run("get-default-sink")
     devices = []
     for sink in pulse.items("sinks"):
+        props = sink.get("properties", {})
+        if is_virtual_output(sink["name"], props):
+            # Show an external default so the user can switch away from it.
+            if sink["name"] == default:
+                devices.append(Device(sink, default, None))
+            continue
         if sink["name"] != default:
-            # The surround plugin's processing nodes are never physical destinations.
-            if sink["name"] in ("input.virtual-surround-sound", "input.virtual-sink", "auto_null"):
-                continue
             if active_port(sink).get("availability") in (
                 "not available",
                 "unavailable",
@@ -252,7 +287,7 @@ def audio_devices(pulse):
                 False,
             ):
                 continue
-        card = cards.get(sink.get("properties", {}).get("device.name"))
+        card = cards.get(props.get("device.name"))
         port_name = sink.get("active_port") or ""
         port = connected(card, port_name) if card else None
         hdmi = None

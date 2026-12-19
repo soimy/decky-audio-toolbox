@@ -79,6 +79,48 @@ class TestAppModes(unittest.TestCase):
 
 
 class TestController(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_and_app_poll_leave_external_playback_routes_alone(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict(os.environ, {"DECKY_PLUGIN_SETTINGS_DIR": d}),
+            patch("hdmi_eq.devices", return_value={}),
+        ):
+            app = Plugin()
+            app._pulse = p = Server()
+            app._runtime = Path(d)
+            app._lock = Path(d) / "lock"
+            virtual = dict(p.sink, name="input.vss-filter", index=99, properties={})
+            usb = dict(
+                p.sink,
+                name="headset",
+                index=51,
+                active_port="analog-output-headphones",
+                properties={"object.serial": "51"},
+            )
+            p.default = virtual["name"]
+            p.streams[0]["sink"] = virtual["index"]
+            items = p.items
+
+            def devices_only(kind):
+                self.assertIn(kind, ("cards", "sinks"))
+                return items(kind) + ([usb, virtual] if kind == "sinks" else [])
+
+            p.items = devices_only
+            app._apps.values["steam:55"] = "2.0"
+            await app.sync_app("55", "Game")
+            self.assertEqual(app._selected_headphones(), "")
+            self.assertFalse(p.changes)
+            state = await app.get_status()
+            target = next(d for d in state["devices"] if d["kind"] == "headphones")
+            state = await app.set_output(target["token"])
+            self.assertNotIn("error", state)
+            self.assertEqual(app._selected_headphones(), "51")
+            await app.sync_app("55", "Game")
+            await app.sync_app("", "")
+            await app.sync_app("", "")
+            self.assertEqual(p.changes, [("set-default-sink", usb["name"])])
+            self.assertEqual(p.streams[0]["sink"], virtual["index"])
+
     async def test_persistence_without_open_panel(self):
         with (
             tempfile.TemporaryDirectory() as d,

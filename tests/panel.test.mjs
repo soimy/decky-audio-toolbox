@@ -94,7 +94,6 @@ const base = {
 };
 const tv = {
   token: "tv",
-  index: 40,
   kind: "hdmi",
   label: "Test display",
   selected: true,
@@ -104,7 +103,6 @@ const tv = {
 };
 const headset = {
   token: "usb",
-  index: 51,
   kind: "headphones",
   label: "USB headphones",
   selected: true,
@@ -183,13 +181,19 @@ test("switch, refresh, receiver info and recovery confirmation", async (t) => {
 });
 
 test("toolbar, status, output changes and context-specific controls", async (t) => {
+  // A loaded surround plugin must not add controls or receive routing calls.
+  const external = [];
+  window.DeckyPluginLoader = { plugins: [{ name: "Virtual Surround Sound" }] };
+  window.DeckyBackend = { call: async (...args) => external.push(args) };
+  t.after(() => {
+    delete window.DeckyPluginLoader;
+    delete window.DeckyBackend;
+  });
   let selected = "tv";
   const calls = [];
-  await mount(t, async (route, token) => {
-    if (route === "set_output") {
-      calls.push(token);
-      selected = token;
-    }
+  await mount(t, async (route, ...args) => {
+    calls.push([route, ...args]);
+    if (route === "set_output") selected = args[0];
     return {
       devices: [tv, headset].map((d) => ({ ...d, selected: d.token === selected })),
       output: selected === "tv" ? base : undefined,
@@ -211,7 +215,8 @@ test("toolbar, status, output changes and context-specific controls", async (t) 
   assert.equal(find("Virtual Surround Sound"), undefined);
   assert.equal(find("重新连接"), undefined);
   await choose("输出设备", tv.label);
-  assert.deepEqual(calls, ["usb", "tv"]);
+  assert.deepEqual(calls, [["get_status"], ["set_output", "usb"], ["set_output", "tv"]]);
+  assert.deepEqual(external, []);
   assert.equal(currentMode(), "7.1");
 });
 
@@ -420,86 +425,6 @@ test("settings contain the repository link and metadata and support controller b
   assert.equal(control("输出设备").textContent, tv.label);
 });
 
-function surroundBridge(t, streams, calls, direct = false) {
-  const name = "Virtual Surround Sound";
-  const enabled = new Set();
-  window.DeckyPluginLoader = { plugins: [{ name }] };
-  window.DeckyBackend = {
-    call: async (path, plugin, method, ...args) => {
-      assert.equal(path, "loader/call_plugin_method");
-      assert.equal(plugin, name);
-      if (method === "get_sinks")
-        return [
-          { index: headset.index, name: "USB" },
-          { index: 99, name: "input.virtual-surround-sound" },
-          ...(direct ? [{ index: 100, name: "input.virtual-sink" }] : []),
-        ];
-      if (method === "get_enabled_apps_list") return [...enabled];
-      if (method === "get_sink_inputs") return structuredClone(streams);
-      calls.push([method, ...args]);
-      if (method === "set_sink_for_application") {
-        streams.find((s) => String(s.index) === args[0]).sink = Number(args[1]);
-      } else {
-        if (method === "enable_for_app") enabled.add(args[0]);
-        else if (method === "disable_for_app") enabled.delete(args[0]);
-        else assert.fail(method);
-        if (direct) streams.find((s) => s.name === args[0]).sink = enabled.has(args[0]) ? 99 : 100;
-      }
-      return true;
-    },
-  };
-  t.after(() => {
-    delete window.DeckyPluginLoader;
-    delete window.DeckyBackend;
-  });
-}
-
-test("VSS targets only the selected playback app and verifies the fallback routing", async (t) => {
-  const streams = [
-    { name: "Music", index: 1, sink: headset.index },
-    { name: "Game", index: 2, sink: headset.index },
-    { name: "Pinned", index: 3, sink: headset.index, target_object: "fixed" },
-    { name: "TV app", index: 4, sink: tv.index },
-  ];
-  const calls = [];
-  surroundBridge(t, streams, calls);
-  await mount(t, async () => ({ devices: [headset], app: { name: "Game" } }));
-  const toggle = () => find("Virtual Surround Sound");
-  assert.equal(control("环绕声应用").textContent, "Game");
-  await clickIcon("环绕声应用");
-  assert.deepEqual(
-    Array.from(control("可选项").querySelectorAll("button"), (o) => o.textContent),
-    ["Music", "Game"],
-  );
-  await clickIcon("环绕声应用");
-  await act(async () => toggle().click());
-  assert.equal(toggle().getAttribute("aria-checked"), "true");
-  await act(async () => toggle().click());
-  assert.equal(toggle().getAttribute("aria-checked"), "false");
-  assert.deepEqual(calls, [
-    ["enable_for_app", "Game"],
-    ["set_sink_for_application", "2", "99"],
-    ["disable_for_app", "Game"],
-    ["set_sink_for_application", "2", "51"],
-  ]);
-});
-
-test("VSS respects its native routing and never activates without a stream", async (t) => {
-  const streams = [],
-    calls = [];
-  surroundBridge(t, streams, calls, true);
-  await mount(t, async () => ({ devices: [{ ...headset }] }));
-  assert.equal(find("Virtual Surround Sound").disabled, true);
-  streams.push({ name: "Game", index: 12, sink: headset.index });
-  await clickIcon("刷新状态");
-  await act(async () => find("Virtual Surround Sound").click());
-  await act(async () => find("Virtual Surround Sound").click());
-  assert.deepEqual(calls, [
-    ["enable_for_app", "Game"],
-    ["disable_for_app", "Game"],
-  ]);
-});
-
 test("a stale device selection shows the system output and enables retry", async (t) => {
   const calls = [];
   await mount(t, async (route, token) => {
@@ -517,17 +442,6 @@ test("a stale device selection shows the system output and enables retry", async
   assert.deepEqual(calls, ["usb"]);
   await clickIcon("刷新状态");
   assert.doesNotMatch(main.textContent, /输出设备已变化/);
-});
-
-test("a hotplug before VSS activation cancels the write", async (t) => {
-  const calls = [];
-  surroundBridge(t, [{ name: "Game", index: 12, sink: headset.index }], calls);
-  let swapped = false;
-  await mount(t, async () => ({ devices: [swapped ? tv : headset] }));
-  swapped = true;
-  await act(async () => find("Virtual Surround Sound").click());
-  assert.deepEqual(calls, []);
-  assert.match(main.textContent, /未能确认音频流切换/);
 });
 
 test("inline output picker consumes the first cancel and returns focus without switching", async (t) => {

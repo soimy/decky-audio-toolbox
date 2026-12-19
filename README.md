@@ -6,7 +6,7 @@ Choose your audio output from Steam's quick access menu. Save a different HDMI l
 
 ![Audio Toolbox showing the HDMI and headphone panels with sample data](docs/audio-toolbox.png)
 
-*Two views of the panel with sample data. The headphone view includes the optional Virtual Surround Sound plugin.*
+*Sample HDMI and headphone views with receiver status and AutoEQ.*
 
 ## Install or upgrade
 
@@ -22,7 +22,7 @@ Audio Toolbox is distributed through [GitHub Releases](https://github.com/soimy/
 
 - Refresh the readings or open settings with the icons at the top. Settings contains app preferences, receiver setup, plugin version, author and repository link. Use the back arrow or B to return.
 - The information area shows the default output, sample rate, channels and mute status. See **Settings → App preferences** for the current app and saved layout. The receiver card shows reported input, listening mode and speaker layout and stays hidden when disconnected.
-- Expand **Output device** in the panel and select an output to change the system default. Circle or B collapses the list and focuses its button. Apps pinned to another device may stay there. When the HDMI port supports multiple PCM profiles, move left or right between the **Channel layout** buttons and confirm to switch.
+- Expand **Output device** in the panel and select an output to change the system default and refresh AutoEQ. Circle or B collapses the list and focuses its button. Apps pinned to another device may stay there. When the HDMI port supports multiple PCM profiles, move left or right between the **Channel layout** buttons and confirm to switch.
 - Headphone controls follow the selected device. The **Toolbox** at the bottom lists available HDMI and receiver recovery actions.
 
 ## Per-app audio
@@ -35,11 +35,9 @@ Enable a standard HDMI PCM profile in system settings. Launch an app, check its 
 - Switching applies system-wide, briefly interrupting sound. Some games only detect speaker layouts at launch. Profiles on the active port must use standard HDMI PCM names, optionally with `-extraN`. With multiple available HDMI outputs, select one in **Output device**.
 - Switching follows existing streams by serial, preserves mute and matching channel volumes and initializes additional channels to the quietest old level. Failure triggers one rollback attempt. A suspended output can be primed with 250 ms of digital silence.
 
-## Headphones and virtual surround
+## Virtual outputs
 
-The selected output must be identifiable as headphones. If Virtual Surround Sound is loaded, its switch appears alongside AutoEQ. Start playback and select an app if several are playing. Virtual Surround Sound saves the setting by app name. Apps pinned to an output must first switch to the system default.
-
-The integration uses Decky Loader's cross-plugin calls and Virtual Surround Sound 0.0.5 methods. When the passthrough node is missing, it uses the plugin's routing method to move the selected app's streams to the surround output or current headphones and checks the result. Manage HRIR presets in Virtual Surround Sound.
+Audio Toolbox hides recognized virtual sinks and filters from the output picker unless one is already the system default. In that case, the panel shows the active output so you can switch to a physical device. Audio Toolbox leaves third-party routing and settings alone. If an app stays on a virtual output after you change devices, choose the system default in that app.
 
 ## Online AutoEQ
 
@@ -47,7 +45,7 @@ Select the headphones under **Output device**, switch on AutoEQ and open **Match
 
 **This replaces filter slot 0** of the selected PipeWire output. Existing filters there are not backed up. Avoid controlling that slot with another tool. External EQ state cannot be inferred before the first selection. HDMI, S/PDIF, virtual sinks and microphones are excluded.
 
-HTTPS requests use the system trust store. The picker checks the [upstream AutoEq index](https://github.com/jaakkopasanen/AutoEq/blob/master/results/INDEX.md) on open and manual refresh. Search uses an in-memory index for up to five minutes. Queries, device names and app preferences stay local. Only the selected ParametricEQ file is downloaded after confirmation. The last successfully activated profile per device remains available offline, including when disabled. Select it again to fetch a newer revision. Replacing or forgetting a preset removes any unreferenced curve. Saved settings are reapplied to a matching device after reconnection or reload, typically within five seconds.
+HTTPS requests use the system trust store. The picker checks the [upstream AutoEq index](https://github.com/jaakkopasanen/AutoEq/blob/master/results/INDEX.md) on open and manual refresh. Search uses an in-memory index for up to five minutes. Queries, device names and app preferences stay local. Only the selected ParametricEQ file is downloaded after confirmation. The last successfully activated profile per device remains available offline, including when disabled. Select it again to fetch a newer revision. Replacing or forgetting a preset removes any unreferenced curve. Only the selected headphones use their enabled curve. Switching away detaches the filter applied by this plugin. Returning to those headphones or reconnecting them restores the curve offline. Manually disabled EQ stays off.
 
 ## Receiver and recovery
 

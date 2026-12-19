@@ -4,9 +4,8 @@ import hashlib
 import json
 import re
 import subprocess
-import time
 
-from hdmi_audio import AudioError, audio_env
+from hdmi_audio import AudioError, audio_env, is_virtual_output
 from hdmi_catalog import Catalog, validate
 from hdmi_store import read_config, save, save_config
 
@@ -33,6 +32,8 @@ def outputs(objects):
         p = info.get("props", {})
         name = p.get("node.name", "")
         if p.get("media.class") != "Audio/Sink" or str(p.get("audio.channels")) != "2":
+            continue
+        if is_virtual_output(name, p):
             continue
         if p.get("device.api") not in ("alsa", "bluez5", "bluez") or not name.startswith(
             ("alsa_output.", "bluez_output.")
@@ -86,14 +87,15 @@ def devices():
 
 
 class Equalizer:
-    def __init__(self, folder):
+    def __init__(self, folder, selected_headphones):
         self.folder = folder
+        self.selected_headphones = selected_headphones
         self.file = folder / "equalizers.json"
         self.curves = folder / "curves"
         self.catalog = Catalog()
         self.applied = {}
         self.bypassed = {}
-        self.last_poll = 0
+        self.last_output = None
         self.error = None
         try:
             data = read_config(self.file)
@@ -131,8 +133,8 @@ class Equalizer:
                         "running": d["running"],
                         "supported": d["supported"],
                         "preset": value["preset"] if value else None,
-                        "enabled": value["enabled"]
-                        if active and value
+                        "enabled": active
+                        if value
                         else (False if self.bypassed.get(key) == d["serial"] else None),
                     }
                 )
@@ -140,7 +142,7 @@ class Equalizer:
         except (AudioError, ValueError, OSError):
             return {"devices": [], "error": "eq_failed"}
 
-    def _apply(self, d, value):
+    def _apply(self, d, value, *, detaching=False):
         if not d["supported"]:
             raise AudioError("eq_unsupported")
         graph = ""
@@ -171,11 +173,15 @@ class Equalizer:
             or now["serial"] != d["serial"]
             or now["target"] != d["target"]
             or not now["supported"]
+            or (not detaching and self.selected_headphones() != d["serial"])
         ):
             raise AudioError("changed")
         payload = json.dumps({"params": ["audioconvert.filter-graph.0", graph]})
         pw_command("pw-cli", "set-param", d["target"], "Props", payload)
-        self.applied[d["id"]] = d["serial"]
+        if graph:
+            self.applied[d["id"]] = d["serial"]
+        else:
+            self.applied.pop(d["id"], None)
 
     def _prune(self, digest):
         if digest and not any(v["digest"] == digest for v in self.saved.values()):
@@ -187,7 +193,7 @@ class Equalizer:
         ):
             raise AudioError("unsupported")
         d = devices().get(key)
-        if not d or d["serial"] != serial:
+        if not d or d["serial"] != serial or self.selected_headphones() != serial:
             raise AudioError("changed")
         if not d["supported"]:
             raise AudioError("eq_unsupported")
@@ -218,31 +224,49 @@ class Equalizer:
                 self._prune(digest)
             raise
         self.saved = values
+        self.last_output = None
         if key not in values:
             self.bypassed[key] = serial
         else:
             self.bypassed.pop(key, None)
-        if action == "forget":
-            self.applied.pop(key, None)
         if previous:
             self._prune(previous["digest"])
         self.error = None
 
-    def refresh(self):
-        # Only poll when users have opted into device-specific management.
-        if not self.saved or time.monotonic() - self.last_poll < 5:
+    def refresh(self, *, unload=False):
+        # Preferences belong to devices. The live filter belongs only to the
+        # selected headphone port, even on a combined speaker/headphone node.
+        if not self.applied and not any(v["enabled"] for v in self.saved.values()):
             return False
-        self.last_poll = time.monotonic()
         changed = False
         try:
+            selected = "" if unload else self.selected_headphones()
+            if selected == self.last_output and not self.error:
+                return False
             nodes = devices()
+            for key, serial in list(self.applied.items()):
+                if serial == selected:
+                    continue
+                node = nodes.get(key)
+                if node and node["serial"] == serial:
+                    self._apply(node, None, detaching=True)
+                else:
+                    # The old device vanished. Never clear a replacement's slot.
+                    del self.applied[key]
+                changed = True
             for key, value in self.saved.items():
                 node = nodes.get(key)
-                if not node or not node["supported"] or self.applied.get(key) == node["serial"]:
+                if (
+                    not value["enabled"]
+                    or not node
+                    or node["serial"] != selected
+                    or self.applied.get(key) == selected
+                ):
                     continue
                 self._apply(node, value)
-                self.error = None
                 changed = True
+            self.last_output = selected
+            self.error = None
         except (AudioError, ValueError, OSError):
             self.error = "eq_failed"
         return changed

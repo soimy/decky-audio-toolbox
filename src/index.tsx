@@ -16,7 +16,6 @@ import { Equalizer } from "./equalizer";
 import { t } from "./i18n";
 import { Choice, Icon, Overview } from "./panel";
 import { Settings } from "./settings";
-import { Surround } from "./surround";
 
 function modeName(mode: Mode) {
   return (mode === "2.0" ? t("立体声", "Stereo") : t("环绕声", "Surround")) + " " + mode;
@@ -24,9 +23,7 @@ function modeName(mode: Mode) {
 
 function Controls({ audio }: { audio: Audio }) {
   const { current, status, out, blocked, update, visible } = audio;
-  const [routing, setRouting] = useState(false);
   const { devices, app, eq } = status;
-  const busy = blocked || routing;
   if (!devices?.length) return null;
   const headphones = current?.kind === "headphones" && visible;
   return (
@@ -36,7 +33,7 @@ function Controls({ audio }: { audio: Audio }) {
           label={t("输出设备", "Output device")}
           value={current?.token}
           options={devices.map((d) => ({ value: d.token, label: d.label }))}
-          disabled={busy || (!!current && devices.length === 1)}
+          disabled={blocked || (!!current && devices.length === 1)}
           onChange={(token) => void update({ type: "output", token })}
         />
       </PanelSectionRow>
@@ -58,7 +55,7 @@ function Controls({ audio }: { audio: Audio }) {
                   key={mode}
                   aria-label={modeName(mode)}
                   aria-pressed={active}
-                  disabled={busy}
+                  disabled={blocked}
                   onOKActionDescription={modeName(mode)}
                   style={{ flex: 1, minWidth: 0, padding: "6px 0", borderRadius: 4 }}
                   onClick={() => {
@@ -84,16 +81,13 @@ function Controls({ audio }: { audio: Audio }) {
         </PanelSectionRow>
       )}
       {headphones && (
-        <>
-          <Surround key={current.token} device={current} app={app?.name} busy={busy} setBusy={setRouting} />
-          <Equalizer
-            key={current.serial}
-            device={eq?.devices.find((d) => d.serial === current.serial)}
-            busy={busy}
-            error={status.eqError || eq?.error}
-            apply={(args) => void update({ type: "eq", args })}
-          />
-        </>
+        <Equalizer
+          key={current.serial}
+          device={eq?.devices.find((d) => d.serial === current.serial)}
+          busy={blocked}
+          error={status.eqError || eq?.error}
+          apply={(args) => void update({ type: "eq", args })}
+        />
       )}
     </PanelSection>
   );

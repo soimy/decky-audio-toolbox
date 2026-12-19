@@ -8,7 +8,6 @@ export type Mode = "2.0" | "5.1" | "7.1";
 export type Device = {
   token: string;
   serial: string;
-  index: number;
   selected: boolean;
   label: string;
   kind: "hdmi" | "headphones" | "digital" | "speaker" | "other";
@@ -86,6 +85,7 @@ export const errors: Record<string, string> = {
   rolled_back: t("切换失败，已恢复原配置。", "Switch failed. Previous profile restored."),
   rollback_failed: t("自动恢复失败，请检查系统音频设置。", "Restore failed. Check system audio settings."),
   verify: t("无法确认输出状态，请刷新。", "Could not verify output. Refresh to check."),
+  eq_switch_failed: t("输出设备已切换，请检查 AutoEQ 状态。", "Output changed. Check AutoEQ status."),
   offline: t("功放未连接或配置无效", "Receiver offline or invalid configuration"),
   receiver_timeout: t(
     "功放查询超时。请稍后刷新，若持续无响应可重启功放。",

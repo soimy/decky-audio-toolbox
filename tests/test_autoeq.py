@@ -40,6 +40,11 @@ def node(name="alsa_output.usb-Example.analog-stereo", idx=7, api="alsa", channe
 
 
 class TestCatalog(unittest.TestCase):
+    selected = "9"
+
+    def equalizer(self, folder):
+        return Equalizer(folder, lambda: self.selected)
+
     def test_decky_uses_host_ca_bundle_and_verifies_certificates(self):
         with patch("hdmi_catalog.ssl.create_default_context") as create:
             create.return_value.load_verify_locations.side_effect = [FileNotFoundError(), None]
@@ -109,6 +114,12 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(len(outputs(desktop)), 2)
         self.assertEqual(outputs([node(), node()]), {})
 
+    def test_virtual_filter_with_hardware_properties_is_excluded(self):
+        for flags in ({"node.virtual": True}, {"device.class": "filter"}):
+            output = node()
+            output["info"]["props"].update(flags)
+            self.assertEqual(outputs([output]), {})
+
     def test_apply_cache_restart_disable_replace_forget(self):
         with (
             tempfile.TemporaryDirectory() as folder,
@@ -119,7 +130,7 @@ class TestCatalog(unittest.TestCase):
             ) as fetch,
         ):
             base = Path(folder)
-            e = Equalizer(base)
+            e = self.equalizer(base)
             device = next(iter(devices.return_value))
             listing = e.search(device, "example", 0, True)
             self.assertFalse(list(base.iterdir()))
@@ -136,7 +147,7 @@ class TestCatalog(unittest.TestCase):
             self.assertEqual(json.loads(pw.call_args.args[-1])["params"][1], "")
             self.assertFalse(e.status()["devices"][0]["enabled"])
             e.set(device, "9", "", "on")
-            e = Equalizer(base)
+            e = self.equalizer(base)
             self.assertTrue(e.refresh())
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual(e.status()["devices"][0]["preset"]["name"], "Example One")
@@ -153,7 +164,7 @@ class TestCatalog(unittest.TestCase):
             patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
             patch("hdmi_eq.pw_command", side_effect=AudioError("eq_failed")),
         ):
-            e = Equalizer(Path(folder))
+            e = self.equalizer(Path(folder))
             e.catalog.entries = parse_index(INDEX)
             with self.assertRaisesRegex(AudioError, "eq_failed"):
                 e.set(next(iter(devices.return_value)), "9", next(iter(e.catalog.entries)), "load")
@@ -167,17 +178,18 @@ class TestCatalog(unittest.TestCase):
             patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
             patch("hdmi_eq.pw_command") as pw,
         ):
-            e = Equalizer(Path(folder))
+            e = self.equalizer(Path(folder))
             e.catalog.entries = parse_index(INDEX)
             e.set(next(iter(devices.return_value)), "9", next(iter(e.catalog.entries)), "load")
             devices.return_value = outputs(
                 [node(idx=12), node("bluez_output.example.1", 17, "bluez5")]
             )
+            self.selected = "14"
             self.assertTrue(e.refresh())
             self.assertEqual(pw.call_count, 2)
             self.assertEqual(pw.call_args.args[2], "12")
             (e.curves / (hashlib.sha256(CURVE.encode()).hexdigest() + ".txt")).write_text("invalid")
-            self.assertFalse(Equalizer(Path(folder)).refresh())
+            self.assertFalse(self.equalizer(Path(folder)).refresh())
             self.assertEqual(pw.call_count, 2)
 
     def test_online_failure_keeps_previously_selected_profile(self):
@@ -187,7 +199,7 @@ class TestCatalog(unittest.TestCase):
             patch("hdmi_eq.pw_command") as pw,
             patch("hdmi_catalog.fetch", side_effect=[(CURVE, ""), AudioError("network")]),
         ):
-            eq = Equalizer(Path(folder))
+            eq = self.equalizer(Path(folder))
             eq.catalog.entries = parse_index(INDEX)
             first, second, *_ = eq.catalog.entries
             device = next(iter(device_list.return_value))
@@ -206,12 +218,93 @@ class TestCatalog(unittest.TestCase):
             patch("hdmi_eq.pw_command"),
             patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
         ):
-            eq = Equalizer(Path(folder))
+            eq = self.equalizer(Path(folder))
             eq.catalog.entries = parse_index(INDEX)
             first, second = two
             for device in two.values():
+                self.selected = device["serial"]
                 eq.set(device["id"], device["serial"], next(iter(eq.catalog.entries)), "load")
+            self.selected = two[first]["serial"]
             eq.set(first, two[first]["serial"], "", "forget")
             self.assertEqual(len(list(eq.curves.iterdir())), 1)
+            self.selected = two[second]["serial"]
             eq.set(second, two[second]["serial"], "", "forget")
             self.assertFalse(list(eq.curves.iterdir()))
+
+    def test_pause_on_speakers_reselect_and_keep_user_disabled(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])),
+            patch("hdmi_catalog.fetch", return_value=(CURVE, "")),
+            patch("hdmi_eq.pw_command") as pw,
+        ):
+            eq = self.equalizer(Path(folder))
+            eq.catalog.entries = parse_index(INDEX)
+            key = next(iter(outputs([node()])))
+            eq.set(key, "9", next(iter(eq.catalog.entries)), "load")
+            saved = eq.file.read_bytes()
+            self.selected = ""
+            self.assertTrue(eq.refresh())
+            self.assertEqual(json.loads(pw.call_args.args[-1])["params"][1], "")
+            self.assertEqual(eq.file.read_bytes(), saved)
+            self.assertFalse(eq.status()["devices"][0]["enabled"])
+            self.assertFalse(eq.refresh())
+            self.assertFalse(self.equalizer(Path(folder)).refresh())
+            with self.assertRaisesRegex(AudioError, "changed"):
+                eq.set(key, "9", "", "on")
+            self.assertEqual(pw.call_count, 2)
+            self.selected = "9"
+            self.assertTrue(eq.refresh())
+            self.assertIn("param_eq", pw.call_args.args[-1])
+            eq.set(key, "9", "", "off")
+            self.selected = ""
+            self.assertFalse(eq.refresh())
+            self.selected = "9"
+            self.assertFalse(eq.refresh())
+            self.assertFalse(self.equalizer(Path(folder)).refresh())
+            self.assertEqual(pw.call_count, 4)
+
+    def test_download_finishing_after_default_changed_does_not_install_filter(self):
+        def change_output(*args):
+            self.selected = ""
+            return CURVE, ""
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=outputs([node()])) as sinks,
+            patch("hdmi_catalog.fetch", side_effect=change_output),
+            patch("hdmi_eq.pw_command") as pw,
+        ):
+            eq = self.equalizer(Path(folder))
+            eq.catalog.entries = parse_index(INDEX)
+            with self.assertRaisesRegex(AudioError, "changed"):
+                eq.set(next(iter(sinks.return_value)), "9", next(iter(eq.catalog.entries)), "load")
+            pw.assert_not_called()
+            self.assertFalse(eq.saved)
+            self.assertFalse(list(eq.curves.glob("*.txt")))
+
+    def test_only_selected_headset_gets_its_own_curve(self):
+        two = outputs([node(), node("bluez_output.example.1", 17, "bluez5")])
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("hdmi_eq.devices", return_value=two),
+            patch("hdmi_catalog.fetch", side_effect=[(CURVE, ""), (SECOND, "")]),
+            patch("hdmi_eq.pw_command") as pw,
+        ):
+            eq = self.equalizer(Path(folder))
+            eq.catalog.entries = parse_index(INDEX)
+            for d, profile in zip(two.values(), eq.catalog.entries):
+                self.selected = d["serial"]
+                eq.refresh()
+                eq.set(d["id"], d["serial"], profile, "load")
+            self.assertEqual([call.args[2] for call in pw.call_args_list], ["7", "7", "17"])
+            pw.reset_mock()
+            self.selected = "9"
+            self.assertTrue(eq.refresh())
+            self.assertEqual([call.args[2] for call in pw.call_args_list], ["17", "7"])
+            self.assertEqual(json.loads(pw.call_args_list[0].args[-1])["params"][1], "")
+            self.assertIn(hashlib.sha256(CURVE.encode()).hexdigest(), pw.call_args.args[-1])
+            self.assertEqual(eq.applied, {next(iter(two)): "9"})
+            self.assertFalse(eq.refresh())
+            self.assertTrue(eq.refresh(unload=True))
+            self.assertEqual(eq.applied, {})

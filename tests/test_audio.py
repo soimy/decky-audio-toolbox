@@ -12,6 +12,7 @@ from hdmi_audio import (
     PROFILES,
     Switcher,
     audio_devices,
+    current_output,
     discover,
     exclusive,
     levels,
@@ -304,6 +305,56 @@ class TestDevices(unittest.TestCase):
                 select_device(self.pulse, value)
         self.usb["ports"][0]["availability"] = "not available"
         self.assertEqual(len(audio_devices(self.pulse)), 1)
+        self.assertFalse(self.pulse.changes)
+
+    def test_filter_sinks_are_hidden_but_an_external_default_can_be_left(self):
+        for name, props in [
+            ("input.virtual-surround-sound", {}),
+            ("input.virtual-sink", {}),
+            ("input.vss-filter", {}),
+            ("Virtual Surround Sound", {}),
+            ("auto_null", {}),
+            ("my-filter", {"device.class": "filter"}),
+            ("my-headphones", {"node.virtual": "true"}),
+            ("other-output", {"node.virtual": True}),
+        ]:
+            with self.subTest(name=name):
+                virtual = dict(
+                    self.usb,
+                    name=name,
+                    index=40,
+                    properties={
+                        "device.form_factor": "headset",
+                        "object.serial": "40",
+                        **props,
+                    },
+                )
+                self.extra = [self.usb, virtual]
+                self.pulse.default = self.usb["name"]
+                self.pulse.changes.clear()
+                self.assertEqual(len(audio_devices(self.pulse)), 2)
+                self.pulse.default = name
+                hdmi, usb, current = audio_devices(self.pulse)
+                self.assertTrue(current.selected)
+                self.assertEqual(current.kind, "other")
+                self.assertEqual(
+                    current_output(self.pulse, self.pulse.items("sinks")).kind, "other"
+                )
+                self.assertFalse(self.pulse.changes)
+                select_device(self.pulse, hdmi.token)
+                self.assertEqual(self.pulse.changes, [("set-default-sink", hdmi.sink["name"])])
+                self.assertEqual(len(audio_devices(self.pulse)), 2)
+
+    def test_filter_cannot_expose_hdmi_controls_from_copied_device_metadata(self):
+        clone = copy.deepcopy(self.pulse.sink)
+        clone.update(name="headphone-mixer", index=80)
+        clone["properties"]["node.virtual"] = "true"
+        self.extra.append(clone)
+        self.pulse.default = clone["name"]
+        current = next(d for d in audio_devices(self.pulse) if d.selected)
+        self.assertEqual(current.kind, "other")
+        self.assertIsNone(current.hdmi)
+        self.assertFalse(discover(self.pulse).selected)
         self.assertFalse(self.pulse.changes)
 
     def test_usb_without_hdmi_and_port_classification(self):
